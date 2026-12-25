@@ -44,6 +44,7 @@
       noActiveTab: '当前没有可读取的网页标签页',
       clipboardEmpty: '剪贴板中没有文本链接',
       hasSubtitles: '含字幕',
+      pageSource: '当前页直取',
       disclaimer: '仅限个人学习与合法授权内容备份',
     },
     en: {
@@ -87,6 +88,7 @@
       noActiveTab: 'No active HTTP(S) tab found',
       clipboardEmpty: 'No URL text found in clipboard',
       hasSubtitles: 'Subtitles',
+      pageSource: 'Page stream',
       disclaimer: 'Personal study & authorized backups only',
     },
   };
@@ -228,6 +230,7 @@
 
     const mountedRef = useRef(true);
     const unmountAbortRef = useRef(null);
+    const activeTabRef = useRef(null);
     const detectedPlatform = useMemo(() => detectPlatform(url), [url]);
 
     useEffect(() => {
@@ -345,7 +348,9 @@
       void window.mearl
         .invoke('host.tab.active', {})
         .then(tab => {
-          if (mountedRef.current && tab?.url && detectPlatform(tab.url)) {
+          if (!mountedRef.current || !tab?.url) return;
+          activeTabRef.current = { tabId: tab.tabId, url: tab.url };
+          if (detectPlatform(tab.url)) {
             setUrl(prev => prev || tab.url);
           }
         })
@@ -379,6 +384,7 @@
           void window.mearl.invoke('host.toast', { message: L.noActiveTab, type: 'info' });
           return;
         }
+        activeTabRef.current = { tabId: tab.tabId, url: tab.url };
         setUrl(tab.url);
         setInfo(null);
       } catch (err) {
@@ -446,14 +452,32 @@
       }
     };
 
+    const resolveMatchingTabId = async targetUrl => {
+      if (activeTabRef.current?.url === targetUrl && Number.isInteger(activeTabRef.current?.tabId)) {
+        return activeTabRef.current.tabId;
+      }
+      try {
+        const tab = await window.mearl.invoke('host.tab.active', {});
+        if (tab?.url) {
+          activeTabRef.current = { tabId: tab.tabId, url: tab.url };
+          if (tab.url === targetUrl && Number.isInteger(tab.tabId)) return tab.tabId;
+        }
+      } catch {
+        // Ignore tab lookup failure.
+      }
+      return undefined;
+    };
+
     const handleInspect = async () => {
       const targetUrl = url.trim();
       if (!targetUrl || inspecting) return;
       setError('');
       setInspecting(true);
       try {
+        const tabId = await resolveMatchingTabId(targetUrl);
         const result = await window.mearl.invoke('info', {
           url: targetUrl,
+          tabId,
           cookieBrowser: 'auto',
           detectedBrowser: DETECTED_BROWSER,
         });
@@ -477,11 +501,16 @@
       setError('');
       const selectedQuality = mode === 'audio' ? 'audio' : videoQuality;
       try {
+        const tabId = await resolveMatchingTabId(targetUrl);
         const started = await window.mearl.invoke('host.task.start', {
           command: 'download',
           input: {
             url: targetUrl,
+            tabId,
             title: info?.title,
+            platform: info?.platform,
+            qualities: info?.qualities,
+            pageMedia: info?.pageMedia,
             quality: selectedQuality,
             outputDir: settings.outputDir,
             cookieBrowser: 'auto',
@@ -793,6 +822,7 @@
                   ${info.uploader && html`<span class="truncate">${info.uploader}</span>`}
                   ${info.duration && html`<span class=${info.uploader ? 'meta-dot' : ''}>${formatDuration(info.duration)}</span>`}
                   ${info.qualities?.[0] && html`<span class="meta-dot">${info.qualities[0].label}</span>`}
+                  ${info.sourceMode === 'page' && html`<span class="badge">${L.pageSource}</span>`}
                 </div>
               </div>
               ${info.hasSubtitles && html`

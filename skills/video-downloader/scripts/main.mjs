@@ -1,4 +1,5 @@
 import { inspectDependencies, setupDependencies } from './deps.mjs';
+import { downloadPageMedia, extractFromActivePage } from './page-extractor.mjs';
 import { readState, removeHistory, updateSettings } from './store.mjs';
 import { downloadVideo, inspectVideo, revealFile } from './ytdlp.mjs';
 
@@ -53,18 +54,62 @@ export default function register(app) {
 
   app.command(
     'info <url>',
-    async input =>
-      inspectVideo(input.url, {
-        cookieBrowser: input.cookieBrowser,
-        detectedBrowser: input.detectedBrowser,
-      }),
+    async input => {
+      try {
+        return await inspectVideo(input.url, {
+          cookieBrowser: input.cookieBrowser,
+          detectedBrowser: input.detectedBrowser,
+        });
+      } catch (ytdlpError) {
+        if (Number.isInteger(input?.tabId) && input.tabId > 0) {
+          try {
+            const pageInfo = await extractFromActivePage(app.invoke, input.tabId, input.url);
+            if (pageInfo) return pageInfo;
+          } catch {
+            // Fall through to report the primary error if page extraction is unavailable.
+          }
+        }
+        throw ytdlpError;
+      }
+    },
     '解析视频标题、作者与可用清晰度',
   );
 
   app.command(
     'download <url>',
-    async (input, context) =>
-      downloadVideo(input, message => app.progress(message), context?.signal),
+    async (input, context) => {
+      const progress = message => app.progress(message);
+      if (input?.pageMedia?.videoUrl) {
+        return downloadPageMedia(
+          input,
+          {
+            url: input.url,
+            title: input.title,
+            platform: input.platform,
+            qualities: input.qualities,
+            pageMedia: input.pageMedia,
+          },
+          progress,
+          context?.signal,
+        );
+      }
+      try {
+        return await downloadVideo(input, progress, context?.signal);
+      } catch (ytdlpError) {
+        if (!context?.signal?.aborted && Number.isInteger(input?.tabId) && input.tabId > 0) {
+          try {
+            progress('Extracting active page media stream...');
+            const pageInfo = await extractFromActivePage(app.invoke, input.tabId, input.url);
+            if (pageInfo) {
+              return await downloadPageMedia(input, pageInfo, progress, context?.signal);
+            }
+          } catch (pageError) {
+            if (context?.signal?.aborted) throw pageError;
+          }
+        }
+        throw ytdlpError;
+      }
+    },
     '下载视频或音频到本地目录',
   );
 
