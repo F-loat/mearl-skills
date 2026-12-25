@@ -97,7 +97,7 @@ select:focus-visible {
   max-width: 720px;
   height: 100%;
   margin: 0 auto;
-  padding: 12px;
+  padding: 12px 12px 8px;
   overflow-y: auto;
 }
 
@@ -598,18 +598,19 @@ select:focus-visible {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   flex-wrap: wrap;
   padding-top: 6px;
   border-top: 1px solid var(--border-subtle);
   font-size: 10.5px;
+  line-height: 1.2;
   color: var(--muted);
 }
 
 .footer-left {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   flex-wrap: wrap;
   min-width: 0;
 }
@@ -618,9 +619,9 @@ select:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  max-width: 150px;
-  height: 22px;
-  padding: 0 6px;
+  max-width: 140px;
+  height: 20px;
+  padding: 0 5px;
   border-radius: 4px;
   color: var(--text);
   transition: background-color 120ms;
@@ -637,5 +638,16 @@ select:focus-visible {
 .env-pill {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+}
+
+.footer-bar .btn-sm {
+  height: 20px;
+  padding: 0 5px;
+  font-size: 10.5px;
+}
+
+.footer-bar .icon-btn {
+  width: 20px;
+  height: 20px;
 }
