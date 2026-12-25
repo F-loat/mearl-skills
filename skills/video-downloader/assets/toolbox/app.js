@@ -1,81 +1,89 @@
 (async () => {
   const ctx = await window.mearl.ready();
-  const { html, render, useEffect, useRef, useState } = window.mearl.ui;
+  const { html, render, useEffect, useMemo, useRef, useState } = window.mearl.ui;
 
   const COPY = {
     zh: {
-      urlPlaceholder: '粘贴视频链接（Bilibili、抖音、Instagram、YouTube 等）',
-      currentTab: '当前页',
+      urlPlaceholder: '粘贴 Bilibili、抖音、Instagram、YouTube 等视频链接…',
+      currentTab: '填入当前标签页链接',
+      paste: '从剪贴板粘贴',
+      clear: '清空',
       parse: '解析',
-      parsing: '解析中…',
+      parsing: '解析中',
       download: '下载',
-      downloading: '下载中…',
+      downloading: '下载中',
       cancel: '取消',
-      depsTitle: '运行依赖',
-      depsHint: '视频下载依赖本地 yt-dlp，合并高清音视频与提取 MP3 依赖 ffmpeg。',
-      installAll: '一键安装缺失依赖',
+      modeVideo: '视频',
+      modeAudio: '仅音频',
+      bestQuality: '最佳画质',
+      depsTitle: '需要安装运行依赖',
+      depsHint: '下载依赖本地 yt-dlp，合并高清音视频与提取 MP3 依赖 ffmpeg。',
+      installAll: '一键安装全部',
       installing: '安装中…',
       install: '一键安装',
-      update: '更新',
-      installed: '已安装',
+      updateYtdlp: '更新 yt-dlp',
+      installed: '已就绪',
       missing: '未安装',
-      recheck: '刷新',
-      ytdlpDesc: '视频解析与下载引擎',
-      ffmpegDesc: '高清音视频合并 / MP3 转码（推荐）',
-      quality: '清晰度',
-      bestQuality: '最佳画质 (MP4)',
-      audioOnly: '仅提取音频 (MP3)',
-      cookie: '浏览器 Cookie',
+      recheck: '刷新检测',
+      ytdlpDesc: '开源视频解析与下载引擎',
+      ffmpegDesc: '高清音视频合并 / MP3 转码',
+      cookie: 'Cookie',
       cookieNone: '不使用',
-      cookieHint: 'B站高画质、抖音、Instagram 遇登录限制时可选择已登录的浏览器',
-      subtitles: '同时下载字幕',
-      saveTo: '保存到',
+      cookieHint: 'B站高画质、抖音、Instagram 遇登录限制时，选择已登录的浏览器',
+      subtitles: '同步字幕',
+      saveTo: '保存目录',
       historyTitle: '最近下载',
-      reveal: '打开目录',
+      reveal: '在文件夹中显示',
       copyPath: '复制路径',
       copied: '路径已复制',
-      remove: '移除',
+      remove: '移除记录',
       downloadDone: '下载完成',
       setupDone: '依赖安装完成',
       noActiveTab: '当前没有可读取的网页标签页',
-      disclaimer: '调用本地开源 yt-dlp / ffmpeg，请仅用于个人学习与合法授权内容备份。',
+      clipboardEmpty: '剪贴板中没有文本链接',
+      hasSubtitles: '含字幕',
+      disclaimer: '仅限个人学习与合法授权内容备份',
     },
     en: {
-      urlPlaceholder: 'Paste a video URL (Bilibili, Douyin, Instagram, YouTube, etc.)',
-      currentTab: 'Current tab',
+      urlPlaceholder: 'Paste a Bilibili, Douyin, Instagram, YouTube video URL…',
+      currentTab: 'Use active tab URL',
+      paste: 'Paste from clipboard',
+      clear: 'Clear',
       parse: 'Inspect',
-      parsing: 'Inspecting…',
+      parsing: 'Inspecting',
       download: 'Download',
-      downloading: 'Downloading…',
+      downloading: 'Downloading',
       cancel: 'Cancel',
-      depsTitle: 'Dependencies',
-      depsHint: 'Downloading requires local yt-dlp; merging HD streams and MP3 extraction require ffmpeg.',
+      modeVideo: 'Video',
+      modeAudio: 'Audio MP3',
+      bestQuality: 'Best',
+      depsTitle: 'Dependencies required',
+      depsHint: 'Local yt-dlp handles extraction; ffmpeg merges HD streams and converts MP3.',
       installAll: 'Install missing',
       installing: 'Installing…',
       install: 'Install',
-      update: 'Update',
-      installed: 'Installed',
+      updateYtdlp: 'Update yt-dlp',
+      installed: 'Ready',
       missing: 'Missing',
       recheck: 'Refresh',
-      ytdlpDesc: 'Video extractor & downloader',
-      ffmpegDesc: 'HD audio/video merge & MP3 conversion (recommended)',
-      quality: 'Quality',
-      bestQuality: 'Best quality (MP4)',
-      audioOnly: 'Audio only (MP3)',
-      cookie: 'Browser cookies',
+      ytdlpDesc: 'Open-source video downloader',
+      ffmpegDesc: 'HD stream merge & MP3 conversion',
+      cookie: 'Cookies',
       cookieNone: 'None',
-      cookieHint: 'Choose a signed-in browser if Bilibili HD, Douyin or Instagram requires login',
-      subtitles: 'Download subtitles',
+      cookieHint: 'Pick a signed-in browser when Bilibili HD, Douyin or Instagram requires login',
+      subtitles: 'Subtitles',
       saveTo: 'Save to',
       historyTitle: 'Recent downloads',
-      reveal: 'Reveal',
+      reveal: 'Reveal in folder',
       copyPath: 'Copy path',
       copied: 'Path copied',
       remove: 'Remove',
       downloadDone: 'Download complete',
-      setupDone: 'Dependencies installed',
+      setupDone: 'Dependencies ready',
       noActiveTab: 'No active HTTP(S) tab found',
-      disclaimer: 'Powered by local open-source yt-dlp & ffmpeg. For personal study and authorized backups only.',
+      clipboardEmpty: 'No URL text found in clipboard',
+      hasSubtitles: 'Subtitles',
+      disclaimer: 'Personal study & authorized backups only',
     },
   };
 
@@ -89,7 +97,31 @@
     { value: 'safari', label: 'Safari' },
   ];
 
-  const VIDEO_HOST_RE = /(bilibili\.com|b23\.tv|douyin\.com|iesdouyin\.com|instagram\.com|youtube\.com|youtu\.be|tiktok\.com|x\.com|twitter\.com|xiaohongshu\.com|vimeo\.com)/i;
+  const PLATFORMS = [
+    { re: /(^|\.)bilibili\.com$|(^|\.)b23\.tv$/i, name: 'Bilibili' },
+    { re: /(^|\.)douyin\.com$|(^|\.)iesdouyin\.com$/i, name: '抖音' },
+    { re: /(^|\.)instagram\.com$/i, name: 'Instagram' },
+    { re: /(^|\.)youtube\.com$|(^|\.)youtu\.be$/i, name: 'YouTube' },
+    { re: /(^|\.)tiktok\.com$/i, name: 'TikTok' },
+    { re: /(^|\.)x\.com$|(^|\.)twitter\.com$/i, name: 'X' },
+    { re: /(^|\.)xiaohongshu\.com$|(^|\.)xhslink\.com$/i, name: '小红书' },
+    { re: /(^|\.)vimeo\.com$/i, name: 'Vimeo' },
+  ];
+
+  function detectPlatform(raw) {
+    try {
+      const host = new URL(raw.trim()).hostname;
+      return PLATFORMS.find(p => p.re.test(host))?.name || '';
+    } catch {
+      return '';
+    }
+  }
+
+  function shortDirName(fullPath) {
+    if (!fullPath) return '…';
+    const parts = fullPath.replace(/[\\/]+$/, '').split(/[\\/]/);
+    return parts.at(-1) || fullPath;
+  }
 
   function formatDuration(sec) {
     if (!Number.isFinite(sec) || sec <= 0) return '';
@@ -112,6 +144,49 @@
     return match ? Math.min(100, Math.max(0, Number(match[1]))) : null;
   }
 
+  function Icon({ name, className = 'icon' }) {
+    const common = {
+      class: className,
+      viewBox: '0 0 24 24',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': '2',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+      'aria-hidden': 'true',
+    };
+    switch (name) {
+      case 'download':
+        return html`<svg ...${common}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>`;
+      case 'search':
+        return html`<svg ...${common}><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`;
+      case 'globe':
+        return html`<svg ...${common}><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>`;
+      case 'clipboard':
+        return html`<svg ...${common}><rect width="8" height="4" x="8" y="2" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>`;
+      case 'x':
+        return html`<svg ...${common}><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`;
+      case 'film':
+        return html`<svg ...${common}><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M7 3v18"/><path d="M17 3v18"/><path d="M3 12h18"/></svg>`;
+      case 'music':
+        return html`<svg ...${common}><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>`;
+      case 'folder':
+        return html`<svg ...${common}><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>`;
+      case 'copy':
+        return html`<svg ...${common}><rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>`;
+      case 'trash':
+        return html`<svg ...${common}><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>`;
+      case 'refresh':
+        return html`<svg ...${common}><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>`;
+      case 'loader':
+        return html`<svg ...${common}><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>`;
+      case 'alert':
+        return html`<svg ...${common}><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>`;
+      default:
+        return null;
+    }
+  }
+
   function App() {
     const [locale, setLocale] = useState(ctx.locale || 'zh-CN');
     const isZh = String(locale).toLowerCase().startsWith('zh');
@@ -125,7 +200,8 @@
     const [info, setInfo] = useState(null);
     const [inspecting, setInspecting] = useState(false);
 
-    const [quality, setQuality] = useState('best');
+    const [mode, setMode] = useState('video');
+    const [videoQuality, setVideoQuality] = useState('best');
     const [settings, setSettings] = useState({ outputDir: '', cookieBrowser: '', subtitles: false });
     const [history, setHistory] = useState([]);
 
@@ -133,6 +209,7 @@
     const [error, setError] = useState('');
 
     const mountedRef = useRef(true);
+    const detectedPlatform = useMemo(() => detectPlatform(url), [url]);
 
     useEffect(() => {
       mountedRef.current = true;
@@ -174,7 +251,7 @@
       void window.mearl
         .invoke('host.tab.active', {})
         .then(tab => {
-          if (mountedRef.current && tab?.url && VIDEO_HOST_RE.test(tab.url)) {
+          if (mountedRef.current && tab?.url && detectPlatform(tab.url)) {
             setUrl(prev => prev || tab.url);
           }
         })
@@ -190,6 +267,22 @@
           return;
         }
         setUrl(tab.url);
+        setInfo(null);
+      } catch (err) {
+        setError(err?.message || String(err));
+      }
+    };
+
+    const pasteClipboard = async () => {
+      setError('');
+      try {
+        const clip = await window.mearl.invoke('host.clipboard.read', {});
+        const text = clip?.type === 'text' ? String(clip.data || '').trim() : '';
+        if (!text) {
+          void window.mearl.invoke('host.toast', { message: L.clipboardEmpty, type: 'info' });
+          return;
+        }
+        setUrl(text);
         setInfo(null);
       } catch (err) {
         setError(err?.message || String(err));
@@ -267,7 +360,7 @@
         });
         if (!mountedRef.current) return;
         setInfo(result);
-        setQuality('best');
+        setVideoQuality('best');
       } catch (err) {
         if (mountedRef.current) {
           setInfo(null);
@@ -282,13 +375,14 @@
       const targetUrl = url.trim();
       if (!targetUrl || downloadTask) return;
       setError('');
+      const selectedQuality = mode === 'audio' ? 'audio' : videoQuality;
       try {
         const started = await window.mearl.invoke('host.task.start', {
           command: 'download',
           input: {
             url: targetUrl,
             title: info?.title,
-            quality,
+            quality: selectedQuality,
             outputDir: settings.outputDir,
             cookieBrowser: settings.cookieBrowser,
             subtitles: settings.subtitles,
@@ -343,15 +437,22 @@
 
     const missingAny = deps && (!deps.ytdlp.installed || !deps.ffmpeg.installed);
     const canDownload = Boolean(deps?.ytdlp?.installed && url.trim() && !downloadTask && !setupTask);
+    const qualityOptions = info?.qualities?.length
+      ? [{ id: 'best', label: L.bestQuality }, ...info.qualities.slice(0, 5)]
+      : [
+          { id: 'best', label: L.bestQuality },
+          { id: '1080p', label: '1080p' },
+          { id: '720p', label: '720p' },
+        ];
 
     return html`
       <div class="app-shell">
         ${deps && missingAny && html`
-          <section class="card">
-            <div class="row-between wrap">
+          <section class="card deps-card">
+            <div class="deps-header">
               <div>
-                <h2 class="section-title">${L.depsTitle}</h2>
-                <p class="dep-desc">${L.depsHint}</p>
+                <h2 class="deps-title">${L.depsTitle}</h2>
+                <p class="deps-subtitle">${L.depsHint}</p>
               </div>
               <div class="row">
                 <button
@@ -360,28 +461,34 @@
                   disabled=${Boolean(setupTask)}
                   onClick=${() => runSetup('all')}
                 >
-                  ${setupTask ? L.installing : L.installAll}
+                  ${setupTask
+                    ? html`<${Icon} name="loader" className="icon-sm spin" /> ${L.installing}`
+                    : html`<${Icon} name="download" className="icon-sm" /> ${L.installAll}`}
                 </button>
                 <button
                   type="button"
-                  class="btn btn-sm"
+                  class="icon-btn"
+                  title=${L.recheck}
+                  aria-label=${L.recheck}
                   disabled=${checkingDeps || Boolean(setupTask)}
                   onClick=${refreshDeps}
                 >
-                  ${L.recheck}
+                  <${Icon} name="refresh" className=${`icon-sm ${checkingDeps ? 'spin' : ''}`} />
                 </button>
               </div>
             </div>
+
             <div class="dep-grid">
-              <div class="dep-item">
-                <div class="dep-meta">
+              <div class="dep-tile">
+                <div class="truncate">
                   <div class="row">
+                    <span class=${`status-dot ${deps.ytdlp.installed ? 'ok' : 'warn'}`} />
                     <span class="dep-name">yt-dlp</span>
                     <span class=${`badge ${deps.ytdlp.installed ? 'badge-ok' : 'badge-warn'}`}>
                       ${deps.ytdlp.installed ? deps.ytdlp.version || L.installed : L.missing}
                     </span>
                   </div>
-                  <span class="dep-desc">${L.ytdlpDesc}</span>
+                  <div class="dep-desc truncate">${L.ytdlpDesc}</div>
                 </div>
                 ${!deps.ytdlp.installed && html`
                   <button
@@ -394,15 +501,17 @@
                   </button>
                 `}
               </div>
-              <div class="dep-item">
-                <div class="dep-meta">
+
+              <div class="dep-tile">
+                <div class="truncate">
                   <div class="row">
+                    <span class=${`status-dot ${deps.ffmpeg.installed ? 'ok' : 'warn'}`} />
                     <span class="dep-name">ffmpeg</span>
                     <span class=${`badge ${deps.ffmpeg.installed ? 'badge-ok' : 'badge-warn'}`}>
                       ${deps.ffmpeg.installed ? deps.ffmpeg.version || L.installed : L.missing}
                     </span>
                   </div>
-                  <span class="dep-desc">${L.ffmpegDesc}</span>
+                  <div class="dep-desc truncate">${L.ffmpegDesc}</div>
                 </div>
                 ${!deps.ffmpeg.installed && html`
                   <button
@@ -416,10 +525,11 @@
                 `}
               </div>
             </div>
+
             ${setupTask && html`
               <div class="progress-box">
                 <div class="row-between">
-                  <span class="truncate">${setupTask.message}</span>
+                  <span class="progress-label truncate">${setupTask.message}</span>
                   <button
                     type="button"
                     class="btn btn-sm btn-ghost"
@@ -439,39 +549,12 @@
           </section>
         `}
 
-        ${deps && !missingAny && html`
-          <div class="env-bar">
-            <span class="truncate">
-              yt-dlp ${deps.ytdlp.version || ''} · ffmpeg ${deps.ffmpeg.version || ''}
-            </span>
-            <div class="row">
-              ${deps.ytdlp.managed && html`
-                <button
-                  type="button"
-                  class="btn btn-sm btn-ghost"
-                  disabled=${Boolean(setupTask)}
-                  onClick=${() => runSetup('yt-dlp')}
-                >
-                  ${setupTask ? L.installing : `${L.update} yt-dlp`}
-                </button>
-              `}
-              <button
-                type="button"
-                class="btn btn-sm btn-ghost"
-                disabled=${checkingDeps || Boolean(setupTask)}
-                onClick=${refreshDeps}
-              >
-                ${L.recheck}
-              </button>
-            </div>
-          </div>
-        `}
-
         <section class="card">
-          <div class="row">
+          <div class="url-bar">
+            ${detectedPlatform && html`<span class="platform-chip">${detectedPlatform}</span>`}
             <input
               type="url"
-              class="input"
+              class="url-input"
               value=${url}
               placeholder=${L.urlPlaceholder}
               onInput=${e => {
@@ -482,96 +565,112 @@
                 if (e.key === 'Enter' && deps?.ytdlp?.installed) void handleInspect();
               }}
             />
-            <button type="button" class="btn" onClick=${fillCurrentTab}>
-              ${L.currentTab}
+            ${url && html`
+              <button
+                type="button"
+                class="icon-btn"
+                title=${L.clear}
+                aria-label=${L.clear}
+                onClick=${() => {
+                  setUrl('');
+                  setInfo(null);
+                  setError('');
+                }}
+              >
+                <${Icon} name="x" className="icon-sm" />
+              </button>
+            `}
+            <button
+              type="button"
+              class="icon-btn"
+              title=${L.paste}
+              aria-label=${L.paste}
+              onClick=${pasteClipboard}
+            >
+              <${Icon} name="clipboard" className="icon-sm" />
             </button>
             <button
               type="button"
-              class="btn"
+              class="icon-btn"
+              title=${L.currentTab}
+              aria-label=${L.currentTab}
+              onClick=${fillCurrentTab}
+            >
+              <${Icon} name="globe" className="icon-sm" />
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
               disabled=${!deps?.ytdlp?.installed || !url.trim() || inspecting || Boolean(downloadTask)}
               onClick=${handleInspect}
             >
-              ${inspecting ? L.parsing : L.parse}
+              <${Icon} name=${inspecting ? 'loader' : 'search'} className=${`icon-sm ${inspecting ? 'spin' : ''}`} />
+              <span>${inspecting ? L.parsing : L.parse}</span>
             </button>
             <button
               type="button"
-              class="btn btn-primary"
+              class="btn btn-primary btn-sm"
               disabled=${!canDownload}
               onClick=${handleDownload}
             >
-              ${downloadTask ? L.downloading : L.download}
+              <${Icon} name=${downloadTask ? 'loader' : 'download'} className=${`icon-sm ${downloadTask ? 'spin' : ''}`} />
+              <span>${downloadTask ? L.downloading : L.download}</span>
             </button>
           </div>
 
-          <div class="options-grid">
-            <label class="field">
-              <span class="field-label">${L.quality}</span>
-              <select
-                class="select"
-                value=${quality}
-                onChange=${e => setQuality(e.target.value)}
-              >
-                <option value="best">${L.bestQuality}</option>
-                ${(info?.qualities || []).map(
-                  q => html`
-                    <option key=${q.id} value=${q.id}>
-                      ${q.label}${q.fps >= 50 ? ` ${q.fps}fps` : ''}${q.approxBytes ? ` (~${formatBytes(q.approxBytes)})` : ''}
-                    </option>
-                  `,
-                )}
-                <option value="audio">${L.audioOnly}</option>
-              </select>
-            </label>
-
-            <label class="field" title=${L.cookieHint}>
-              <span class="field-label">${L.cookie}</span>
-              <select
-                class="select"
-                value=${settings.cookieBrowser}
-                onChange=${e => saveSettings({ cookieBrowser: e.target.value })}
-              >
-                ${COOKIE_OPTIONS.map(
-                  opt => html`
-                    <option key=${opt.value} value=${opt.value}>
-                      ${opt.labelKey ? L[opt.labelKey] : opt.label}
-                    </option>
-                  `,
-                )}
-              </select>
-            </label>
-
-            <label class="checkbox-label">
-              <input
-                type="checkbox"
-                checked=${settings.subtitles}
-                onChange=${e => saveSettings({ subtitles: e.target.checked })}
-              />
-              <span>${L.subtitles}</span>
-            </label>
-
-            <div class="field">
-              <span class="field-label">${L.saveTo}</span>
+          <div class="controls-row">
+            <div class="segmented" role="tablist">
               <button
                 type="button"
-                class="btn btn-sm dir-btn"
-                title=${settings.outputDir}
-                onClick=${chooseOutputDir}
+                role="tab"
+                aria-selected=${mode === 'video'}
+                class=${`seg-btn ${mode === 'video' ? 'active' : ''}`}
+                onClick=${() => setMode('video')}
               >
-                <span class="truncate">${settings.outputDir || '…'}</span>
+                <${Icon} name="film" className="icon-sm" />
+                <span>${L.modeVideo}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected=${mode === 'audio'}
+                class=${`seg-btn ${mode === 'audio' ? 'active' : ''}`}
+                onClick=${() => setMode('audio')}
+              >
+                <${Icon} name="music" className="icon-sm" />
+                <span>${L.modeAudio}</span>
               </button>
             </div>
+
+            ${mode === 'video' && html`
+              <div class="quality-pills">
+                ${qualityOptions.map(
+                  opt => html`
+                    <button
+                      key=${opt.id}
+                      type="button"
+                      class=${`pill ${videoQuality === opt.id ? 'active' : ''}`}
+                      title=${opt.approxBytes ? `~${formatBytes(opt.approxBytes)}` : undefined}
+                      onClick=${() => setVideoQuality(opt.id)}
+                    >
+                      ${opt.label}${opt.fps >= 50 ? ` ${opt.fps}fps` : ''}
+                    </button>
+                  `,
+                )}
+              </div>
+            `}
           </div>
 
           ${info && html`
             <div class="preview-card">
-              <div class="row-between">
-                <span class="preview-title truncate" title=${info.title}>${info.title}</span>
-                ${info.platform && html`<span class="badge">${info.platform}</span>`}
-              </div>
-              <div class="row muted">
-                ${info.uploader && html`<span class="truncate">${info.uploader}</span>`}
-                ${info.duration && html`<span>${formatDuration(info.duration)}</span>`}
-                ${info.qualities?.length > 0 && html`<span>${info.qualities[0].label}</span>`}
+              <div class="preview-body">
+                <div class="preview-title truncate" title=${info.title}>${info.title}</div>
+                <div class="preview-meta">
+                  ${info.uploader && html`<span class="truncate">${info.uploader}</span>`}
+                  ${info.duration && html`<span class=${info.uploader ? 'meta-dot' : ''}>${formatDuration(info.duration)}</span>`}
+                  ${info.qualities?.[0] && html`<span class="meta-dot">${info.qualities[0].label}</span>`}
+                  ${info.hasSubtitles && html`<span class="badge">${L.hasSubtitles}</span>`}
+                </div>
               </div>
             </div>
           `}
@@ -579,7 +678,7 @@
           ${downloadTask && html`
             <div class="progress-box">
               <div class="row-between">
-                <span class="truncate">${downloadTask.message}</span>
+                <span class="progress-label truncate">${downloadTask.message}</span>
                 <button
                   type="button"
                   class="btn btn-sm btn-ghost"
@@ -597,45 +696,103 @@
             </div>
           `}
 
-          ${error && html`<div role="alert" class="error-box">${error}</div>`}
+          ${error && html`
+            <div role="alert" class="error-box">
+              <${Icon} name="alert" className="icon-sm" />
+              <span>${error}</span>
+            </div>
+          `}
+
+          <div class="prefs-strip">
+            <div class="pref-item">
+              <span>${L.saveTo}</span>
+              <button
+                type="button"
+                class="pref-dir"
+                title=${settings.outputDir}
+                onClick=${chooseOutputDir}
+              >
+                <${Icon} name="folder" className="icon-sm" />
+                <span class="truncate">${shortDirName(settings.outputDir)}</span>
+              </button>
+            </div>
+
+            <label class="pref-item" title=${L.cookieHint}>
+              <span>${L.cookie}</span>
+              <select
+                class="pref-select"
+                value=${settings.cookieBrowser}
+                onChange=${e => saveSettings({ cookieBrowser: e.target.value })}
+              >
+                ${COOKIE_OPTIONS.map(
+                  opt => html`
+                    <option key=${opt.value} value=${opt.value}>
+                      ${opt.labelKey ? L[opt.labelKey] : opt.label}
+                    </option>
+                  `,
+                )}
+              </select>
+            </label>
+
+            <label class="pref-check">
+              <input
+                type="checkbox"
+                checked=${settings.subtitles}
+                onChange=${e => saveSettings({ subtitles: e.target.checked })}
+              />
+              <span>${L.subtitles}</span>
+            </label>
+          </div>
         </section>
 
         ${history.length > 0 && html`
           <section class="card">
-            <h2 class="section-title">${L.historyTitle}</h2>
+            <div class="section-header">
+              <span>${L.historyTitle}</span>
+              <span>${history.length}</span>
+            </div>
             <ul class="history-list">
               ${history.map(
                 item => html`
                   <li key=${item.id} class="history-item">
-                    <div class="history-info">
-                      <span class="truncate" title=${item.title}>${item.title}</span>
+                    <div class="history-icon">
+                      <${Icon} name=${item.quality === 'audio' ? 'music' : 'film'} />
+                    </div>
+                    <div class="history-body">
+                      <span class="history-title truncate" title=${item.title}>${item.title}</span>
                       <div class="history-meta">
                         ${item.platform && html`<span>${item.platform}</span>`}
-                        ${item.quality && html`<span>${item.quality}</span>`}
-                        ${item.sizeBytes && html`<span>${formatBytes(item.sizeBytes)}</span>`}
+                        ${item.quality && html`<span class=${item.platform ? 'meta-dot' : ''}>${item.quality}</span>`}
+                        ${item.sizeBytes && html`<span class="meta-dot">${formatBytes(item.sizeBytes)}</span>`}
                       </div>
                     </div>
-                    <div class="row">
+                    <div class="history-actions">
                       <button
                         type="button"
-                        class="btn btn-sm"
+                        class="icon-btn"
+                        title=${L.reveal}
+                        aria-label=${L.reveal}
                         onClick=${() => handleReveal(item.filePath)}
                       >
-                        ${L.reveal}
+                        <${Icon} name="folder" className="icon-sm" />
                       </button>
                       <button
                         type="button"
-                        class="btn btn-sm btn-ghost"
+                        class="icon-btn"
+                        title=${L.copyPath}
+                        aria-label=${L.copyPath}
                         onClick=${() => handleCopyPath(item.filePath)}
                       >
-                        ${L.copyPath}
+                        <${Icon} name="copy" className="icon-sm" />
                       </button>
                       <button
                         type="button"
-                        class="btn btn-sm btn-ghost"
+                        class="icon-btn danger"
+                        title=${L.remove}
+                        aria-label=${L.remove}
                         onClick=${() => handleRemoveHistory(item.id)}
                       >
-                        ${L.remove}
+                        <${Icon} name="trash" className="icon-sm" />
                       </button>
                     </div>
                   </li>
@@ -645,7 +802,35 @@
           </section>
         `}
 
-        <p class="hint-footer">${L.disclaimer}</p>
+        <footer class="footer-bar">
+          <div class="env-pill">
+            ${deps && !missingAny && html`
+              <span class="status-dot ok" />
+              <span>yt-dlp ${deps.ytdlp.version || ''} · ffmpeg ${deps.ffmpeg.version || ''}</span>
+              ${deps.ytdlp.managed && html`
+                <button
+                  type="button"
+                  class="btn btn-sm btn-ghost"
+                  disabled=${Boolean(setupTask)}
+                  onClick=${() => runSetup('yt-dlp')}
+                >
+                  ${setupTask ? L.installing : L.updateYtdlp}
+                </button>
+              `}
+              <button
+                type="button"
+                class="icon-btn"
+                title=${L.recheck}
+                aria-label=${L.recheck}
+                disabled=${checkingDeps || Boolean(setupTask)}
+                onClick=${refreshDeps}
+              >
+                <${Icon} name="refresh" className=${`icon-sm ${checkingDeps ? 'spin' : ''}`} />
+              </button>
+            `}
+          </div>
+          <span>${L.disclaimer}</span>
+        </footer>
       </div>
     `;
   }
