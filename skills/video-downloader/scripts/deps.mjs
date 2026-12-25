@@ -17,6 +17,9 @@ export function buildAugmentedPath(currentPath = process.env.PATH || '') {
     extraDirs.push('/opt/homebrew/bin', '/usr/local/bin', join(homedir(), '.local', 'bin'));
   } else if (process.platform === 'linux') {
     extraDirs.push('/usr/local/bin', '/usr/bin', join(homedir(), '.local', 'bin'));
+  } else if (process.platform === 'win32') {
+    const localAppData = process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local');
+    extraDirs.push(join(localAppData, 'Microsoft', 'WinGet', 'Links'));
   }
   const parts = [...extraDirs, ...currentPath.split(delimiter).filter(Boolean)];
   return [...new Set(parts)].join(delimiter);
@@ -355,10 +358,7 @@ export async function installFfmpeg(onProgress, signal) {
     );
     return findExecutable('ffmpeg');
   }
-  if (process.platform === 'darwin') {
-    throw new Error('Homebrew not found. Install Homebrew first or install ffmpeg manually.');
-  }
-  throw new Error('Automatic ffmpeg installation requires Homebrew (macOS) or winget (Windows). On Linux, install ffmpeg via your system package manager.');
+  throw new Error('Automatic ffmpeg installation requires winget on Windows. On Linux, install ffmpeg via your system package manager.');
 }
 
 export async function setupDependencies(target = 'all', onProgress, signal) {
@@ -366,15 +366,18 @@ export async function setupDependencies(target = 'all', onProgress, signal) {
   const before = await inspectDependencies();
   const installed = [];
 
-  if ((normalized === 'all' || normalized === 'yt-dlp') && !before.ytdlp.installed) {
-    await installYtdlp(onProgress, signal);
-    installed.push('yt-dlp');
-  } else if (normalized === 'yt-dlp' && before.ytdlp.installed) {
+  if (
+    (normalized === 'all' && !before.ytdlp.installed && before.ytdlp.canAutoInstall) ||
+    normalized === 'yt-dlp'
+  ) {
     await installYtdlp(onProgress, signal);
     installed.push('yt-dlp');
   }
 
-  if ((normalized === 'all' || normalized === 'ffmpeg') && !before.ffmpeg.installed) {
+  if (
+    (normalized === 'all' && !before.ffmpeg.installed && before.ffmpeg.canAutoInstall) ||
+    (normalized === 'ffmpeg' && !before.ffmpeg.installed)
+  ) {
     await installFfmpeg(onProgress, signal);
     installed.push('ffmpeg');
   }

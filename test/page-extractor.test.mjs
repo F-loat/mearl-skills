@@ -1,6 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { selectMediaFromProbe, selectPageAdapter } from '../skills/video-downloader/scripts/page-extractor.mjs';
+import {
+  selectMediaFromProbe,
+  selectPageAdapter,
+  validatePublicMediaUrl,
+} from '../skills/video-downloader/scripts/page-extractor.mjs';
+
+test('validatePublicMediaUrl blocks non-http, CRLF, and local/private hosts', () => {
+  assert.equal(validatePublicMediaUrl('https://cdn.example.com/video.mp4'), 'https://cdn.example.com/video.mp4');
+  assert.throws(() => validatePublicMediaUrl('file:///etc/passwd'));
+  assert.throws(() => validatePublicMediaUrl('http://127.0.0.1:8080/a.mp4'));
+  assert.throws(() => validatePublicMediaUrl('http://169.254.169.254/latest/meta-data/'));
+  assert.throws(() => validatePublicMediaUrl('https://cdn.example.com/a.mp4\r\nX-Injected: 1'));
+});
 
 test('selectPageAdapter resolves dedicated and generic adapters by hostname', () => {
   assert.equal(selectPageAdapter('https://www.douyin.com/jingxuan?modal_id=123').id, 'douyin');

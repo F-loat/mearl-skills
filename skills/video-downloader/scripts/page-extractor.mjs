@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { createWriteStream, existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
+import { createWriteStream, existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -8,6 +8,43 @@ import { appendHistory, readState } from './store.mjs';
 import { detectPlatform, validateVideoUrl } from './ytdlp.mjs';
 
 const STATIC_ASSET_RE = /\.(js|mjs|css|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|json|vtt|srt)(\?|$)/i;
+
+function isBlockedHost(hostname) {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) return true;
+  if (host === '::1' || host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd')) return true;
+  const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+  }
+  return false;
+}
+
+export function validatePublicMediaUrl(raw) {
+  if (typeof raw !== 'string') throw new Error('Invalid media URL.');
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 8192 || /[\r\n\x00-\x1f\x7f]/.test(trimmed)) {
+    throw new Error('Invalid media URL.');
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('Invalid media URL.');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Only HTTP(S) media URLs are supported.');
+  }
+  if (isBlockedHost(parsed.hostname)) {
+    throw new Error('Local or private network media URLs are not allowed.');
+  }
+  return parsed.href;
+}
 
 /**
  * Extensible site adapter registry.
@@ -249,6 +286,16 @@ export async function extractFromActivePage(invoke, tabId, rawUrl) {
   const probe = response?.result ?? response;
   if (!probe || typeof probe !== 'object') return null;
 
+  if (rawUrl && typeof probe.pageUrl === 'string' && probe.pageUrl) {
+    try {
+      const expected = validateVideoUrl(rawUrl);
+      const actual = validateVideoUrl(probe.pageUrl);
+      if (expected !== actual) return null;
+    } catch {
+      return null;
+    }
+  }
+
   const media = selectMediaFromProbe(probe, rawUrl);
   if (!media) return null;
 
@@ -308,16 +355,19 @@ function uniqueOutputPath(outputDir, baseName, ext) {
 }
 
 async function fetchStreamToFile(url, destPath, referer, onProgress, label, signal) {
+  const safeUrl = validatePublicMediaUrl(url);
+  const safeReferer = referer ? validatePublicMediaUrl(referer) : '';
   const headers = {
     'User-Agent':
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
   };
-  if (referer) headers.Referer = referer;
+  if (safeReferer) headers.Referer = safeReferer;
 
-  const response = await fetch(url, { headers, redirect: 'follow', signal });
+  const response = await fetch(safeUrl, { headers, redirect: 'follow', signal });
   if (!response.ok || !response.body) {
     throw new Error(`Media download failed (HTTP ${response.status})`);
   }
+  if (response.url) validatePublicMediaUrl(response.url);
   const totalBytes = Number(response.headers.get('content-length') || 0);
   let received = 0;
   let lastPercent = -1;
@@ -372,6 +422,9 @@ function runFfmpeg(ffmpegPath, args, signal) {
 export async function downloadPageMedia(input, pageInfo, onProgress, signal) {
   const media = pageInfo?.pageMedia;
   if (!media?.videoUrl) throw new Error('No downloadable media stream found on active page.');
+  const safeVideoUrl = validatePublicMediaUrl(media.videoUrl);
+  const safeAudioUrl = media.audioUrl ? validatePublicMediaUrl(media.audioUrl) : undefined;
+  const safeReferer = validatePublicMediaUrl(media.pageUrl || pageInfo.url);
 
   const state = readState();
   const outputDir = resolve(
@@ -386,7 +439,7 @@ export async function downloadPageMedia(input, pageInfo, onProgress, signal) {
   const audioOnly = quality === 'audio';
   const title = (typeof input?.title === 'string' && input.title.trim()) || pageInfo.title || 'video';
   const safeBase = sanitizeFilename(title);
-  const referer = media.pageUrl || pageInfo.url;
+  const token = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 
   const tempFiles = [];
   let finalPath = '';
@@ -394,52 +447,66 @@ export async function downloadPageMedia(input, pageInfo, onProgress, signal) {
   try {
     if (media.streamType === 'hls') {
       if (!ffmpegPath) throw new Error('ffmpeg is required to download HLS (.m3u8) streams.');
-      finalPath = uniqueOutputPath(outputDir, safeBase, audioOnly ? 'mp3' : 'mp4');
+      const ext = audioOnly ? 'mp3' : 'mp4';
+      const tmpOut = join(outputDir, `.mearl-tmp-${token}.${ext}`);
+      tempFiles.push(tmpOut);
       onProgress?.('Downloading HLS stream via ffmpeg...');
       const args = [
         '-y',
+        '-protocol_whitelist',
+        'http,https,tcp,tls,crypto',
         '-headers',
-        `Referer: ${referer}\r\n`,
+        `Referer: ${safeReferer}\r\n`,
         '-i',
-        media.videoUrl,
+        safeVideoUrl,
         ...(audioOnly ? ['-vn', '-c:a', 'libmp3lame', '-q:a', '2'] : ['-c', 'copy', '-movflags', '+faststart']),
-        finalPath,
+        tmpOut,
       ];
       await runFfmpeg(ffmpegPath, args, signal);
+      finalPath = uniqueOutputPath(outputDir, safeBase, ext);
+      renameSync(tmpOut, finalPath);
     } else if (audioOnly) {
-      const sourceUrl = media.audioUrl || media.videoUrl;
-      const tmpIn = join(outputDir, `.mearl-tmp-${process.pid}-${Date.now()}.media`);
+      const sourceUrl = safeAudioUrl || safeVideoUrl;
+      const tmpIn = join(outputDir, `.mearl-tmp-a-${token}.media`);
       tempFiles.push(tmpIn);
       onProgress?.('Downloading audio stream...');
-      await fetchStreamToFile(sourceUrl, tmpIn, referer, onProgress, 'Downloading audio', signal);
+      await fetchStreamToFile(sourceUrl, tmpIn, safeReferer, onProgress, 'Downloading audio', signal);
       if (ffmpegPath) {
-        finalPath = uniqueOutputPath(outputDir, safeBase, 'mp3');
+        const tmpOut = join(outputDir, `.mearl-tmp-out-${token}.mp3`);
+        tempFiles.push(tmpOut);
         onProgress?.('Converting to MP3...');
-        await runFfmpeg(ffmpegPath, ['-y', '-i', tmpIn, '-vn', '-c:a', 'libmp3lame', '-q:a', '2', finalPath], signal);
+        await runFfmpeg(ffmpegPath, ['-y', '-i', tmpIn, '-vn', '-c:a', 'libmp3lame', '-q:a', '2', tmpOut], signal);
+        finalPath = uniqueOutputPath(outputDir, safeBase, 'mp3');
+        renameSync(tmpOut, finalPath);
       } else {
-        finalPath = uniqueOutputPath(outputDir, safeBase, 'm4a');
-        await fetchStreamToFile(sourceUrl, finalPath, referer, onProgress, 'Downloading audio', signal);
+        finalPath = uniqueOutputPath(outputDir, safeBase, safeAudioUrl ? 'm4a' : 'mp4');
+        renameSync(tmpIn, finalPath);
       }
-    } else if (media.streamType === 'dash' && media.audioUrl) {
+    } else if (media.streamType === 'dash' && safeAudioUrl) {
       if (!ffmpegPath) throw new Error('ffmpeg is required to merge video and audio streams.');
-      const tmpVideo = join(outputDir, `.mearl-tmp-v-${process.pid}-${Date.now()}.mp4`);
-      const tmpAudio = join(outputDir, `.mearl-tmp-a-${process.pid}-${Date.now()}.m4a`);
-      tempFiles.push(tmpVideo, tmpAudio);
+      const tmpVideo = join(outputDir, `.mearl-tmp-v-${token}.mp4`);
+      const tmpAudio = join(outputDir, `.mearl-tmp-a-${token}.m4a`);
+      const tmpOut = join(outputDir, `.mearl-tmp-out-${token}.mp4`);
+      tempFiles.push(tmpVideo, tmpAudio, tmpOut);
       onProgress?.('Downloading video stream...');
-      await fetchStreamToFile(media.videoUrl, tmpVideo, referer, onProgress, 'Downloading video', signal);
+      await fetchStreamToFile(safeVideoUrl, tmpVideo, safeReferer, onProgress, 'Downloading video', signal);
       onProgress?.('Downloading audio stream...');
-      await fetchStreamToFile(media.audioUrl, tmpAudio, referer, onProgress, 'Downloading audio', signal);
-      finalPath = uniqueOutputPath(outputDir, safeBase, 'mp4');
+      await fetchStreamToFile(safeAudioUrl, tmpAudio, safeReferer, onProgress, 'Downloading audio', signal);
       onProgress?.('Merging video and audio...');
       await runFfmpeg(
         ffmpegPath,
-        ['-y', '-i', tmpVideo, '-i', tmpAudio, '-c', 'copy', '-movflags', '+faststart', finalPath],
+        ['-y', '-i', tmpVideo, '-i', tmpAudio, '-c', 'copy', '-movflags', '+faststart', tmpOut],
         signal,
       );
-    } else {
       finalPath = uniqueOutputPath(outputDir, safeBase, 'mp4');
+      renameSync(tmpOut, finalPath);
+    } else {
+      const tmpOut = join(outputDir, `.mearl-tmp-out-${token}.mp4`);
+      tempFiles.push(tmpOut);
       onProgress?.('Downloading video...');
-      await fetchStreamToFile(media.videoUrl, finalPath, referer, onProgress, 'Downloading', signal);
+      await fetchStreamToFile(safeVideoUrl, tmpOut, safeReferer, onProgress, 'Downloading', signal);
+      finalPath = uniqueOutputPath(outputDir, safeBase, 'mp4');
+      renameSync(tmpOut, finalPath);
     }
   } finally {
     for (const file of tempFiles) {

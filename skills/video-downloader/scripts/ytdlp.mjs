@@ -388,7 +388,8 @@ export async function downloadVideo(input, onProgress, signal) {
 }
 
 function joinOutputTemplate(outputDir) {
-  return `${outputDir.replace(/[\\/]+$/, '')}/%(title).120s [%(id)s].%(ext)s`;
+  const escaped = outputDir.replace(/[\\/]+$/, '').replaceAll('%', '%%');
+  return `${escaped}/%(title).120s [%(id)s].%(ext)s`;
 }
 
 export async function revealFile(filePath) {
@@ -396,17 +397,27 @@ export async function revealFile(filePath) {
     throw new Error('Missing file path');
   }
   const target = resolve(filePath.trim());
-  if (!existsSync(target)) {
-    const parent = dirname(target);
-    if (!existsSync(parent)) throw new Error('File or folder no longer exists');
-    return revealFile(parent);
+  const state = readState();
+  const allowedDir = resolve(state.settings.outputDir);
+  const inHistory = state.history.some(item => resolve(item.filePath) === target);
+  const inOutputDir = target === allowedDir || target.startsWith(`${allowedDir}/`) || target.startsWith(`${allowedDir}\\`);
+  if (!inHistory && !inOutputDir) {
+    throw new Error('Only downloaded files can be revealed.');
+  }
+  let revealTarget = target;
+  if (!existsSync(revealTarget)) {
+    const parent = dirname(revealTarget);
+    if (parent === revealTarget || !existsSync(parent)) {
+      throw new Error('File or folder no longer exists');
+    }
+    revealTarget = parent;
   }
   if (process.platform === 'darwin') {
-    await execFileAsync('open', ['-R', target]);
+    await execFileAsync('open', ['-R', revealTarget]);
   } else if (process.platform === 'win32') {
-    await execFileAsync('explorer', [`/select,${target}`]);
+    await execFileAsync('explorer', [`/select,${revealTarget}`]);
   } else {
-    await execFileAsync('xdg-open', [statSync(target).isDirectory() ? target : dirname(target)]);
+    await execFileAsync('xdg-open', [statSync(revealTarget).isDirectory() ? revealTarget : dirname(revealTarget)]);
   }
-  return { ok: true, path: target };
+  return { ok: true, path: revealTarget };
 }

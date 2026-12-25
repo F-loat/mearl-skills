@@ -230,7 +230,7 @@
 
     const mountedRef = useRef(true);
     const unmountAbortRef = useRef(null);
-    const activeTabRef = useRef(null);
+    const inspectSeqRef = useRef(0);
     const detectedPlatform = useMemo(() => detectPlatform(url), [url]);
 
     useEffect(() => {
@@ -303,7 +303,10 @@
         if (signal?.aborted || !mountedRef.current) return;
         setError(err?.message || String(err));
       } finally {
-        if (mountedRef.current) setSetupTask(null);
+        if (mountedRef.current) {
+          setSetupTask(null);
+          void refreshDeps();
+        }
       }
     };
 
@@ -349,7 +352,6 @@
         .invoke('host.tab.active', {})
         .then(tab => {
           if (!mountedRef.current || !tab?.url) return;
-          activeTabRef.current = { tabId: tab.tabId, url: tab.url };
           if (detectPlatform(tab.url)) {
             setUrl(prev => prev || tab.url);
           }
@@ -384,7 +386,6 @@
           void window.mearl.invoke('host.toast', { message: L.noActiveTab, type: 'info' });
           return;
         }
-        activeTabRef.current = { tabId: tab.tabId, url: tab.url };
         setUrl(tab.url);
         setInfo(null);
       } catch (err) {
@@ -453,15 +454,9 @@
     };
 
     const resolveMatchingTabId = async targetUrl => {
-      if (activeTabRef.current?.url === targetUrl && Number.isInteger(activeTabRef.current?.tabId)) {
-        return activeTabRef.current.tabId;
-      }
       try {
         const tab = await window.mearl.invoke('host.tab.active', {});
-        if (tab?.url) {
-          activeTabRef.current = { tabId: tab.tabId, url: tab.url };
-          if (tab.url === targetUrl && Number.isInteger(tab.tabId)) return tab.tabId;
-        }
+        if (tab?.url === targetUrl && Number.isInteger(tab.tabId)) return tab.tabId;
       } catch {
         // Ignore tab lookup failure.
       }
@@ -471,6 +466,7 @@
     const handleInspect = async () => {
       const targetUrl = url.trim();
       if (!targetUrl || inspecting) return;
+      const seq = ++inspectSeqRef.current;
       setError('');
       setInspecting(true);
       try {
@@ -478,20 +474,20 @@
         const result = await window.mearl.invoke('info', {
           url: targetUrl,
           tabId,
-          cookieBrowser: 'auto',
+          cookieBrowser: settings.cookieBrowser || 'auto',
           detectedBrowser: DETECTED_BROWSER,
         });
-        if (!mountedRef.current) return;
+        if (!mountedRef.current || inspectSeqRef.current !== seq) return;
         setInfo(result);
         setVideoQuality('best');
         setDownloadSubtitles(false);
       } catch (err) {
-        if (mountedRef.current) {
+        if (mountedRef.current && inspectSeqRef.current === seq) {
           setInfo(null);
           setError(err?.message || String(err));
         }
       } finally {
-        if (mountedRef.current) setInspecting(false);
+        if (mountedRef.current && inspectSeqRef.current === seq) setInspecting(false);
       }
     };
 
@@ -500,6 +496,8 @@
       if (!targetUrl || downloadTask) return;
       setError('');
       const selectedQuality = mode === 'audio' ? 'audio' : videoQuality;
+      const activeInfo =
+        info && (info.url === targetUrl || info.pageMedia?.pageUrl === targetUrl) ? info : null;
       try {
         const tabId = await resolveMatchingTabId(targetUrl);
         const started = await window.mearl.invoke('host.task.start', {
@@ -507,15 +505,15 @@
           input: {
             url: targetUrl,
             tabId,
-            title: info?.title,
-            platform: info?.platform,
-            qualities: info?.qualities,
-            pageMedia: info?.pageMedia,
+            title: activeInfo?.title,
+            platform: activeInfo?.platform,
+            qualities: activeInfo?.qualities,
+            pageMedia: activeInfo?.pageMedia,
             quality: selectedQuality,
             outputDir: settings.outputDir,
-            cookieBrowser: 'auto',
+            cookieBrowser: settings.cookieBrowser || 'auto',
             detectedBrowser: DETECTED_BROWSER,
-            subtitles: Boolean(info?.hasSubtitles && downloadSubtitles),
+            subtitles: Boolean(activeInfo?.hasSubtitles && downloadSubtitles),
           },
           executionTimeoutMs: 30 * 60 * 1000,
         });
@@ -552,9 +550,14 @@
     };
 
     const copyInstallCommand = async pkg => {
-      const cmd = deps?.platform === 'win32'
-        ? pkg === 'ffmpeg' ? 'winget install -e --id Gyan.FFmpeg' : 'winget install -e --id yt-dlp.yt-dlp'
-        : `brew install ${pkg}`;
+      const cmd =
+        deps?.platform === 'win32'
+          ? pkg === 'ffmpeg'
+            ? 'winget install -e --id Gyan.FFmpeg'
+            : 'winget install -e --id yt-dlp.yt-dlp'
+          : deps?.platform === 'linux'
+            ? `sudo apt install ${pkg}`
+            : `brew install ${pkg}`;
       try {
         await window.mearl.invoke('host.clipboard.writeText', { text: cmd });
         void window.mearl.invoke('host.toast', { message: L.cmdCopied, type: 'info' });
@@ -711,8 +714,11 @@
               value=${url}
               placeholder=${L.urlPlaceholder}
               onInput=${e => {
-                setUrl(e.target.value);
-                if (info && info.url !== e.target.value.trim()) setInfo(null);
+                const next = e.target.value;
+                setUrl(next);
+                if (info && info.url !== next.trim() && info.pageMedia?.pageUrl !== next.trim()) {
+                  setInfo(null);
+                }
               }}
               onKeyDown=${e => {
                 if (e.key === 'Enter' && deps?.ytdlp?.installed) void handleInspect();

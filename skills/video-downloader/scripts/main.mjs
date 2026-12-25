@@ -80,31 +80,38 @@ export default function register(app) {
     async (input, context) => {
       const progress = message => app.progress(message);
       if (input?.pageMedia?.videoUrl) {
-        return downloadPageMedia(
-          input,
-          {
-            url: input.url,
-            title: input.title,
-            platform: input.platform,
-            qualities: input.qualities,
-            pageMedia: input.pageMedia,
-          },
-          progress,
-          context?.signal,
-        );
+        try {
+          return await downloadPageMedia(
+            input,
+            {
+              url: input.url,
+              title: input.title,
+              platform: input.platform,
+              qualities: input.qualities,
+              pageMedia: input.pageMedia,
+            },
+            progress,
+            context?.signal,
+          );
+        } catch (cachedError) {
+          if (context?.signal?.aborted) throw cachedError;
+          if (Number.isInteger(input?.tabId) && input.tabId > 0) {
+            const refreshed = await extractFromActivePage(app.invoke, input.tabId, input.url).catch(() => null);
+            if (refreshed) {
+              return downloadPageMedia(input, refreshed, progress, context?.signal);
+            }
+          }
+          throw cachedError;
+        }
       }
       try {
         return await downloadVideo(input, progress, context?.signal);
       } catch (ytdlpError) {
         if (!context?.signal?.aborted && Number.isInteger(input?.tabId) && input.tabId > 0) {
-          try {
-            progress('Extracting active page media stream...');
-            const pageInfo = await extractFromActivePage(app.invoke, input.tabId, input.url);
-            if (pageInfo) {
-              return await downloadPageMedia(input, pageInfo, progress, context?.signal);
-            }
-          } catch (pageError) {
-            if (context?.signal?.aborted) throw pageError;
+          progress('Extracting active page media stream...');
+          const pageInfo = await extractFromActivePage(app.invoke, input.tabId, input.url).catch(() => null);
+          if (pageInfo) {
+            return downloadPageMedia(input, pageInfo, progress, context?.signal);
           }
         }
         throw ytdlpError;

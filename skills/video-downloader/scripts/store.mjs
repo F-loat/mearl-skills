@@ -86,7 +86,7 @@ export function writeState(state) {
   const dir = pluginDataDir();
   mkdirSync(dir, { recursive: true });
   const file = stateFilePath();
-  const tmp = `${file}.${process.pid}.tmp`;
+  const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
   writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');
   renameSync(tmp, file);
   return state;
