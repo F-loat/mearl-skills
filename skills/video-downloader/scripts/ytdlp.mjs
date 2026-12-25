@@ -1,0 +1,345 @@
+import { execFile, spawn } from 'node:child_process';
+import { existsSync, mkdirSync, statSync } from 'node:fs';
+import { basename, dirname, resolve } from 'node:path';
+import { promisify } from 'node:util';
+import { buildAugmentedPath, findExecutable } from './deps.mjs';
+import { appendHistory, normalizeCookieBrowser, readState } from './store.mjs';
+
+const execFileAsync = promisify(execFile);
+
+const KNOWN_PLATFORMS = [
+  { pattern: /(^|\.)bilibili\.com$|(^|\.)b23\.tv$/i, label: 'Bilibili' },
+  { pattern: /(^|\.)douyin\.com$|(^|\.)iesdouyin\.com$/i, label: '抖音' },
+  { pattern: /(^|\.)instagram\.com$/i, label: 'Instagram' },
+  { pattern: /(^|\.)youtube\.com$|(^|\.)youtu\.be$/i, label: 'YouTube' },
+  { pattern: /(^|\.)tiktok\.com$/i, label: 'TikTok' },
+  { pattern: /(^|\.)x\.com$|(^|\.)twitter\.com$/i, label: 'X' },
+  { pattern: /(^|\.)xiaohongshu\.com$|(^|\.)xhslink\.com$/i, label: '小红书' },
+  { pattern: /(^|\.)vimeo\.com$/i, label: 'Vimeo' },
+];
+
+export function validateVideoUrl(raw) {
+  if (typeof raw !== 'string') throw new Error('Please provide a valid HTTP(S) video URL.');
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 4096 || /[\s\x00-\x1f\x7f]/.test(trimmed) || trimmed.startsWith('-')) {
+    throw new Error('Invalid video URL.');
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error('Invalid video URL.');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Only HTTP and HTTPS video URLs are supported.');
+  }
+  return parsed.href;
+}
+
+export function detectPlatform(url) {
+  try {
+    const host = new URL(url).hostname;
+    for (const item of KNOWN_PLATFORMS) {
+      if (item.pattern.test(host)) return item.label;
+    }
+    return host.replace(/^www\./i, '');
+  } catch {
+    return '';
+  }
+}
+
+export function isLikelyVideoPage(url) {
+  if (typeof url !== 'string') return false;
+  try {
+    const host = new URL(url).hostname;
+    return KNOWN_PLATFORMS.some(item => item.pattern.test(host));
+  } catch {
+    return false;
+  }
+}
+
+export function summarizeQualities(formats) {
+  if (!Array.isArray(formats)) return [];
+  const byHeight = new Map();
+  for (const fmt of formats) {
+    const height = Number(fmt?.height);
+    if (!Number.isFinite(height) || height < 144) continue;
+    if (fmt.vcodec === 'none') continue;
+    const size = Number(fmt.filesize || fmt.filesize_approx || 0);
+    const fps = Number(fmt.fps || 0);
+    const prev = byHeight.get(height);
+    if (!prev || size > prev.size || fps > prev.fps) {
+      byHeight.set(height, { height, fps: Math.round(fps) || undefined, size: size || undefined });
+    }
+  }
+  return [...byHeight.values()]
+    .sort((a, b) => b.height - a.height)
+    .map(item => ({
+      id: `${item.height}p`,
+      height: item.height,
+      label: item.height >= 2160 ? `${item.height}p (4K)` : item.height >= 1440 ? `${item.height}p (2K)` : `${item.height}p`,
+      fps: item.fps,
+      approxBytes: item.size,
+    }));
+}
+
+export function parseProgressLine(line) {
+  const downloadMatch = line.match(
+    /\[download\]\s+(\d+(?:\.\d+)?)%(?:\s+of\s+~?(\S+))?(?:\s+at\s+(\S+))?(?:\s+ETA\s+(\S+))?/i,
+  );
+  if (downloadMatch) {
+    return {
+      stage: 'downloading',
+      percent: Math.min(100, Math.max(0, Number(downloadMatch[1]))),
+      total: downloadMatch[2] || undefined,
+      speed: downloadMatch[3] || undefined,
+      eta: downloadMatch[4] || undefined,
+    };
+  }
+  if (/\[Merger\]|\[Fixup|\[ExtractAudio\]/i.test(line)) {
+    return { stage: 'merging', percent: 100 };
+  }
+  if (/has already been downloaded/i.test(line)) {
+    return { stage: 'exists', percent: 100 };
+  }
+  return null;
+}
+
+export function buildFormatArgs(quality = 'best', hasFfmpeg = true) {
+  if (quality === 'audio') {
+    return hasFfmpeg
+      ? ['-f', 'bestaudio/best', '-x', '--audio-format', 'mp3', '--audio-quality', '0']
+      : ['-f', 'bestaudio/best'];
+  }
+  const heightMatch = typeof quality === 'string' ? quality.match(/^(\d{3,4})p$/) : null;
+  if (heightMatch) {
+    const h = heightMatch[1];
+    if (hasFfmpeg) {
+      return [
+        '-f',
+        `bestvideo[height<=${h}]+bestaudio/best[height<=${h}]/best`,
+        '--merge-output-format',
+        'mp4',
+      ];
+    }
+    return ['-f', `best[height<=${h}]/best`];
+  }
+  return hasFfmpeg
+    ? ['-f', 'bestvideo+bestaudio/best', '--merge-output-format', 'mp4']
+    : ['-f', 'best'];
+}
+
+function commonArgs({ cookieBrowser, ffmpegPath }) {
+  const args = ['--no-playlist', '--no-warnings'];
+  const browser = normalizeCookieBrowser(cookieBrowser);
+  if (browser) args.push('--cookies-from-browser', browser);
+  if (ffmpegPath) args.push('--ffmpeg-location', dirname(ffmpegPath));
+  return args;
+}
+
+function formatYtdlpError(raw) {
+  const text = String(raw || '').trim();
+  const errorLine =
+    text
+      .split(/\r?\n/)
+      .reverse()
+      .find(line => /ERROR:/i.test(line)) || text.split(/\r?\n/).at(-1) || 'yt-dlp failed';
+  return errorLine.replace(/^ERROR:\s*/i, '').trim();
+}
+
+export async function inspectVideo(rawUrl, options = {}) {
+  const url = validateVideoUrl(rawUrl);
+  const ytdlpPath = findExecutable('yt-dlp');
+  if (!ytdlpPath) throw new Error('yt-dlp is not installed. Run setup first.');
+  const ffmpegPath = findExecutable('ffmpeg');
+  const state = readState();
+  const cookieBrowser =
+    options.cookieBrowser !== undefined ? options.cookieBrowser : state.settings.cookieBrowser;
+
+  const args = [...commonArgs({ cookieBrowser, ffmpegPath }), '--dump-single-json', '--', url];
+
+  let stdout;
+  try {
+    const result = await execFileAsync(ytdlpPath, args, {
+      timeout: 30_000,
+      maxBuffer: 16 * 1024 * 1024,
+      env: { ...process.env, PATH: buildAugmentedPath() },
+    });
+    stdout = result.stdout;
+  } catch (error) {
+    throw new Error(formatYtdlpError(error?.stderr || error?.message));
+  }
+
+  const data = JSON.parse(stdout);
+  const thumbnail =
+    typeof data.thumbnail === 'string' && /^https:\/\//i.test(data.thumbnail)
+      ? data.thumbnail
+      : undefined;
+
+  return {
+    url,
+    id: String(data.id || ''),
+    title: String(data.title || 'Untitled'),
+    uploader: String(data.uploader || data.channel || ''),
+    platform: detectPlatform(url) || String(data.extractor_key || ''),
+    duration: Number.isFinite(Number(data.duration)) ? Number(data.duration) : undefined,
+    thumbnail,
+    qualities: summarizeQualities(data.formats),
+    hasSubtitles: Boolean(
+      (data.subtitles && Object.keys(data.subtitles).length > 0) ||
+        (data.automatic_captions && Object.keys(data.automatic_captions).length > 0),
+    ),
+    hasFfmpeg: Boolean(ffmpegPath),
+  };
+}
+
+export async function downloadVideo(input, onProgress, signal) {
+  const url = validateVideoUrl(input?.url);
+  const ytdlpPath = findExecutable('yt-dlp');
+  if (!ytdlpPath) throw new Error('yt-dlp is not installed. Run setup first.');
+  const ffmpegPath = findExecutable('ffmpeg');
+  const state = readState();
+
+  const outputDir = resolve(
+    typeof input?.outputDir === 'string' && input.outputDir.trim()
+      ? input.outputDir.trim()
+      : state.settings.outputDir,
+  );
+  mkdirSync(outputDir, { recursive: true });
+
+  const quality = typeof input?.quality === 'string' ? input.quality : 'best';
+  const cookieBrowser =
+    input?.cookieBrowser !== undefined ? input.cookieBrowser : state.settings.cookieBrowser;
+  const subtitles =
+    input?.subtitles !== undefined ? Boolean(input.subtitles) : state.settings.subtitles;
+
+  const marker = '__MEARL_FILEPATH__:';
+  const args = [
+    ...commonArgs({ cookieBrowser, ffmpegPath }),
+    ...buildFormatArgs(quality, Boolean(ffmpegPath)),
+    '--newline',
+    '--progress',
+    '--no-overwrites',
+    '-o',
+    joinOutputTemplate(outputDir),
+    '--print',
+    `after_move:${marker}%(filepath)s`,
+  ];
+
+  if (subtitles) {
+    args.push('--write-subs', '--write-auto-subs', '--sub-langs', 'zh.*,en.*,all,-live_chat');
+  }
+  args.push('--', url);
+
+  onProgress?.('Starting download...');
+
+  const { filePath } = await new Promise((resolvePromise, rejectPromise) => {
+    const child = spawn(ytdlpPath, args, {
+      env: { ...process.env, PATH: buildAugmentedPath() },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+
+    let detectedPath = '';
+    const errors = [];
+
+    const handleLines = (chunk, isStderr) => {
+      for (const raw of chunk.toString('utf8').split(/\r?\n/)) {
+        const line = raw.trim();
+        if (!line) continue;
+        if (line.startsWith(marker)) {
+          detectedPath = line.slice(marker.length).trim();
+          continue;
+        }
+        if (isStderr) {
+          errors.push(line);
+          if (errors.length > 12) errors.shift();
+        }
+        const progress = parseProgressLine(line);
+        if (progress) {
+          if (progress.stage === 'downloading') {
+            const parts = [`${progress.percent.toFixed(1)}%`];
+            if (progress.total) parts.push(progress.total);
+            if (progress.speed) parts.push(progress.speed);
+            if (progress.eta) parts.push(`ETA ${progress.eta}`);
+            onProgress?.(`Downloading ${parts.join(' · ')}`);
+          } else if (progress.stage === 'merging') {
+            onProgress?.('Merging video and audio...');
+          } else if (progress.stage === 'exists') {
+            onProgress?.('File already exists');
+          }
+        }
+      }
+    };
+
+    child.stdout.on('data', chunk => handleLines(chunk, false));
+    child.stderr.on('data', chunk => handleLines(chunk, true));
+
+    const onAbort = () => child.kill('SIGTERM');
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    child.on('error', error => {
+      signal?.removeEventListener('abort', onAbort);
+      rejectPromise(error);
+    });
+    child.on('close', code => {
+      signal?.removeEventListener('abort', onAbort);
+      if (signal?.aborted) {
+        rejectPromise(new Error('Download cancelled'));
+        return;
+      }
+      if (code === 0) {
+        resolvePromise({ filePath: detectedPath });
+      } else {
+        rejectPromise(new Error(formatYtdlpError(errors.join('\n') || `yt-dlp exited with ${code}`)));
+      }
+    });
+  });
+
+  let sizeBytes;
+  if (filePath && existsSync(filePath)) {
+    try {
+      sizeBytes = statSync(filePath).size;
+    } catch {
+      // Ignore stat error.
+    }
+  }
+
+  const record = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    url,
+    title: typeof input?.title === 'string' && input.title.trim() ? input.title.trim() : filePath ? basename(filePath) : url,
+    platform: detectPlatform(url),
+    quality,
+    filePath: filePath || outputDir,
+    fileName: filePath ? basename(filePath) : '',
+    outputDir,
+    sizeBytes,
+    downloadedAt: new Date().toISOString(),
+  };
+  appendHistory(record);
+  return record;
+}
+
+function joinOutputTemplate(outputDir) {
+  return `${outputDir.replace(/[\\/]+$/, '')}/%(title).120s [%(id)s].%(ext)s`;
+}
+
+export async function revealFile(filePath) {
+  if (typeof filePath !== 'string' || !filePath.trim()) {
+    throw new Error('Missing file path');
+  }
+  const target = resolve(filePath.trim());
+  if (!existsSync(target)) {
+    const parent = dirname(target);
+    if (!existsSync(parent)) throw new Error('File or folder no longer exists');
+    return revealFile(parent);
+  }
+  if (process.platform === 'darwin') {
+    await execFileAsync('open', ['-R', target]);
+  } else if (process.platform === 'win32') {
+    await execFileAsync('explorer', [`/select,${target}`]);
+  } else {
+    await execFileAsync('xdg-open', [statSync(target).isDirectory() ? target : dirname(target)]);
+  }
+  return { ok: true, path: target };
+}

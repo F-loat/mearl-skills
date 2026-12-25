@@ -1,0 +1,110 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { appendHistory, readState, removeHistory, updateSettings } from '../skills/video-downloader/scripts/store.mjs';
+import {
+  buildFormatArgs,
+  detectPlatform,
+  parseProgressLine,
+  summarizeQualities,
+  validateVideoUrl,
+} from '../skills/video-downloader/scripts/ytdlp.mjs';
+
+test('validateVideoUrl accepts http/https URLs and rejects unsafe inputs', () => {
+  assert.equal(
+    validateVideoUrl(' https://www.bilibili.com/video/BV1xx411c7mD '),
+    'https://www.bilibili.com/video/BV1xx411c7mD',
+  );
+  assert.throws(() => validateVideoUrl('file:///etc/passwd'));
+  assert.throws(() => validateVideoUrl('--exec=evil'));
+  assert.throws(() => validateVideoUrl('https://example.com/a\n--yes'));
+});
+
+test('detectPlatform recognizes major video platforms', () => {
+  assert.equal(detectPlatform('https://www.bilibili.com/video/BV1xx411c7mD'), 'Bilibili');
+  assert.equal(detectPlatform('https://www.douyin.com/video/123456'), '抖音');
+  assert.equal(detectPlatform('https://www.instagram.com/reel/abc/'), 'Instagram');
+  assert.equal(detectPlatform('https://youtu.be/dQw4w9WgXcQ'), 'YouTube');
+});
+
+test('summarizeQualities deduplicates heights in descending order', () => {
+  const qualities = summarizeQualities([
+    { height: 720, vcodec: 'avc1', filesize: 1000 },
+    { height: 1080, vcodec: 'avc1', filesize: 2000, fps: 60 },
+    { height: 1080, vcodec: 'vp9', filesize: 1500, fps: 30 },
+    { height: 2160, vcodec: 'av01', filesize: 5000 },
+    { height: 1080, vcodec: 'none', filesize: 9999 },
+  ]);
+  assert.deepEqual(
+    qualities.map(q => q.id),
+    ['2160p', '1080p', '720p'],
+  );
+  assert.equal(qualities[0].label, '2160p (4K)');
+  assert.equal(qualities[1].fps, 60);
+});
+
+test('parseProgressLine parses download percentage and merger states', () => {
+  assert.deepEqual(
+    parseProgressLine('[download]  45.2% of ~24.30MiB at  4.10MiB/s ETA 00:04'),
+    { stage: 'downloading', percent: 45.2, total: '24.30MiB', speed: '4.10MiB/s', eta: '00:04' },
+  );
+  assert.deepEqual(parseProgressLine('[Merger] Merging formats into "demo.mp4"'), {
+    stage: 'merging',
+    percent: 100,
+  });
+  assert.equal(parseProgressLine('random output'), null);
+});
+
+test('buildFormatArgs produces safe yt-dlp format flags', () => {
+  assert.deepEqual(buildFormatArgs('best', true), [
+    '-f',
+    'bestvideo+bestaudio/best',
+    '--merge-output-format',
+    'mp4',
+  ]);
+  assert.deepEqual(buildFormatArgs('1080p', true), [
+    '-f',
+    'bestvideo[height<=1080]+bestaudio/best[height<=1080]/best',
+    '--merge-output-format',
+    'mp4',
+  ]);
+  assert.deepEqual(buildFormatArgs('audio', true), [
+    '-f',
+    'bestaudio/best',
+    '-x',
+    '--audio-format',
+    'mp3',
+    '--audio-quality',
+    '0',
+  ]);
+});
+
+test('store persists settings and download history in isolated data dir', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mearl-video-test-'));
+  const prev = process.env.MEARL_VIDEO_DATA_DIR;
+  process.env.MEARL_VIDEO_DATA_DIR = dir;
+  try {
+    const saved = updateSettings({ cookieBrowser: 'Chrome', subtitles: true });
+    assert.equal(saved.cookieBrowser, 'chrome');
+    assert.equal(saved.subtitles, true);
+
+    appendHistory({ id: '1', filePath: '/tmp/a.mp4', title: 'A' });
+    appendHistory({ id: '2', filePath: '/tmp/b.mp4', title: 'B' });
+    assert.deepEqual(
+      readState().history.map(item => item.id),
+      ['2', '1'],
+    );
+
+    removeHistory('2');
+    assert.deepEqual(
+      readState().history.map(item => item.id),
+      ['1'],
+    );
+  } finally {
+    if (prev === undefined) delete process.env.MEARL_VIDEO_DATA_DIR;
+    else process.env.MEARL_VIDEO_DATA_DIR = prev;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
