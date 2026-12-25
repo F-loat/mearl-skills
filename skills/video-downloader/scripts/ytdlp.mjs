@@ -194,7 +194,7 @@ export async function inspectVideo(rawUrl, options = {}) {
   const runInspect = async activeBrowser => {
     const args = [...commonArgs({ browser: activeBrowser, ffmpegPath }), '--dump-single-json', '--', url];
     const result = await execFileAsync(ytdlpPath, args, {
-      timeout: 30_000,
+      timeout: 45_000,
       maxBuffer: 16 * 1024 * 1024,
       env: { ...process.env, PATH: buildAugmentedPath() },
     });

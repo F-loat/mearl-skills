@@ -232,10 +232,17 @@ async function installWithPythonVenv(python3Path, onProgress, signal) {
     onProgress?.('Creating isolated Python environment...');
     await runCommandWithProgress(python3Path, ['-m', 'venv', venvDir], onProgress, signal);
   }
-  onProgress?.('Installing yt-dlp via pip...');
+  onProgress?.('Installing yt-dlp[default] and pycryptodomex via pip...');
   await runCommandWithProgress(
     venvPip,
-    ['install', '--upgrade', '--no-input', '--disable-pip-version-check', 'yt-dlp'],
+    [
+      'install',
+      '--upgrade',
+      '--no-input',
+      '--disable-pip-version-check',
+      'yt-dlp[default]',
+      'pycryptodomex',
+    ],
     onProgress,
     signal,
   );
