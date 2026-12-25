@@ -91,15 +91,17 @@
     },
   };
 
-  const COOKIE_OPTIONS = [
-    { value: '', labelKey: 'cookieNone' },
-    { value: 'chrome', label: 'Chrome' },
-    { value: 'edge', label: 'Edge' },
-    { value: 'arc', label: 'Arc' },
-    { value: 'brave', label: 'Brave' },
-    { value: 'firefox', label: 'Firefox' },
-    { value: 'safari', label: 'Safari' },
-  ];
+  function detectCurrentBrowser() {
+    const ua = navigator.userAgent || '';
+    if (/\bEdg\//i.test(ua)) return 'edge';
+    if (/\bOPR\//i.test(ua)) return 'opera';
+    if (/\bVivaldi\//i.test(ua)) return 'vivaldi';
+    if (/\bFirefox\//i.test(ua)) return 'firefox';
+    if (/\bSafari\//i.test(ua) && !/\bChrome\//i.test(ua)) return 'safari';
+    return 'chrome';
+  }
+
+  const DETECTED_BROWSER = detectCurrentBrowser();
 
   const PLATFORMS = [
     { re: /(^|\.)bilibili\.com$|(^|\.)b23\.tv$/i, name: 'Bilibili' },
@@ -217,7 +219,8 @@
 
     const [mode, setMode] = useState('video');
     const [videoQuality, setVideoQuality] = useState('best');
-    const [settings, setSettings] = useState({ outputDir: '', cookieBrowser: '', subtitles: false });
+    const [downloadSubtitles, setDownloadSubtitles] = useState(false);
+    const [settings, setSettings] = useState({ outputDir: '', cookieBrowser: 'auto', subtitles: false });
     const [history, setHistory] = useState([]);
 
     const [downloadTask, setDownloadTask] = useState(null);
@@ -451,11 +454,13 @@
       try {
         const result = await window.mearl.invoke('info', {
           url: targetUrl,
-          cookieBrowser: settings.cookieBrowser,
+          cookieBrowser: 'auto',
+          detectedBrowser: DETECTED_BROWSER,
         });
         if (!mountedRef.current) return;
         setInfo(result);
         setVideoQuality('best');
+        setDownloadSubtitles(false);
       } catch (err) {
         if (mountedRef.current) {
           setInfo(null);
@@ -479,8 +484,9 @@
             title: info?.title,
             quality: selectedQuality,
             outputDir: settings.outputDir,
-            cookieBrowser: settings.cookieBrowser,
-            subtitles: settings.subtitles,
+            cookieBrowser: 'auto',
+            detectedBrowser: DETECTED_BROWSER,
+            subtitles: Boolean(info?.hasSubtitles && downloadSubtitles),
           },
           executionTimeoutMs: 30 * 60 * 1000,
         });
@@ -787,9 +793,18 @@
                   ${info.uploader && html`<span class="truncate">${info.uploader}</span>`}
                   ${info.duration && html`<span class=${info.uploader ? 'meta-dot' : ''}>${formatDuration(info.duration)}</span>`}
                   ${info.qualities?.[0] && html`<span class="meta-dot">${info.qualities[0].label}</span>`}
-                  ${info.hasSubtitles && html`<span class="badge">${L.hasSubtitles}</span>`}
                 </div>
               </div>
+              ${info.hasSubtitles && html`
+                <label class="pref-check">
+                  <input
+                    type="checkbox"
+                    checked=${downloadSubtitles}
+                    onChange=${e => setDownloadSubtitles(e.target.checked)}
+                  />
+                  <span>${L.subtitles}</span>
+                </label>
+              `}
             </div>
           `}
 
@@ -834,32 +849,6 @@
                 <span class="truncate">${shortDirName(settings.outputDir)}</span>
               </button>
             </div>
-
-            <label class="pref-item" title=${L.cookieHint}>
-              <span>${L.cookie}</span>
-              <select
-                class="pref-select"
-                value=${settings.cookieBrowser}
-                onChange=${e => saveSettings({ cookieBrowser: e.target.value })}
-              >
-                ${COOKIE_OPTIONS.map(
-                  opt => html`
-                    <option key=${opt.value} value=${opt.value}>
-                      ${opt.labelKey ? L[opt.labelKey] : opt.label}
-                    </option>
-                  `,
-                )}
-              </select>
-            </label>
-
-            <label class="pref-check">
-              <input
-                type="checkbox"
-                checked=${settings.subtitles}
-                onChange=${e => saveSettings({ subtitles: e.target.checked })}
-              />
-              <span>${L.subtitles}</span>
-            </label>
           </div>
         </section>
 

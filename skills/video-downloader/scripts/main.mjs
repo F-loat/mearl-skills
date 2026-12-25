@@ -53,7 +53,11 @@ export default function register(app) {
 
   app.command(
     'info <url>',
-    async input => inspectVideo(input.url, { cookieBrowser: input.cookieBrowser }),
+    async input =>
+      inspectVideo(input.url, {
+        cookieBrowser: input.cookieBrowser,
+        detectedBrowser: input.detectedBrowser,
+      }),
     '解析视频标题、作者与可用清晰度',
   );
 

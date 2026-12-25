@@ -7,6 +7,7 @@ import { appendHistory, readState, removeHistory, updateSettings } from '../skil
 import {
   buildFormatArgs,
   detectPlatform,
+  isCookieReadError,
   parseProgressLine,
   summarizeQualities,
   validateVideoUrl,
@@ -83,6 +84,12 @@ test('buildFormatArgs produces safe yt-dlp format flags', () => {
     '--audio-quality',
     '0',
   ]);
+});
+
+test('isCookieReadError recognizes browser cookie database access failures', () => {
+  assert.equal(isCookieReadError('ERROR: Could not copy Chrome cookie database'), true);
+  assert.equal(isCookieReadError('PermissionError: Failed to decrypt with DPAPI'), true);
+  assert.equal(isCookieReadError('ERROR: Video unavailable'), false);
 });
 
 test('store persists settings and download history in isolated data dir', () => {

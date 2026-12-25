@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { buildAugmentedPath, findWorkingExecutable } from './deps.mjs';
-import { appendHistory, normalizeCookieBrowser, readState } from './store.mjs';
+import { appendHistory, ALLOWED_COOKIE_BROWSERS, normalizeCookieBrowser, readState } from './store.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -141,9 +141,27 @@ export function buildFormatArgs(quality = 'best', hasFfmpeg = true) {
     : ['-f', 'best'];
 }
 
-function commonArgs({ cookieBrowser, ffmpegPath }) {
+function resolveCookieBrowser(cookieBrowser, detectedBrowser) {
+  const normalized = normalizeCookieBrowser(cookieBrowser);
+  if (normalized === 'none') return { browser: '', allowFallback: false };
+  if (normalized === 'auto') {
+    const detected =
+      typeof detectedBrowser === 'string' && ALLOWED_COOKIE_BROWSERS.includes(detectedBrowser.toLowerCase())
+        ? detectedBrowser.toLowerCase()
+        : 'chrome';
+    return { browser: detected, allowFallback: true };
+  }
+  return { browser: normalized, allowFallback: false };
+}
+
+export function isCookieReadError(text) {
+  return /(could not find .* cookies|could not copy .* cookie|failed to decrypt|dpapi|database is locked|permissionerror|operation not permitted|keychain|keyring|secretstorage|browser cookie)/i.test(
+    String(text || ''),
+  );
+}
+
+function commonArgs({ browser, ffmpegPath }) {
   const args = ['--no-playlist', '--no-warnings'];
-  const browser = normalizeCookieBrowser(cookieBrowser);
   if (browser) args.push('--cookies-from-browser', browser);
   if (ffmpegPath) args.push('--ffmpeg-location', dirname(ffmpegPath));
   return args;
@@ -158,7 +176,7 @@ function formatYtdlpError(raw, { hasCookieBrowser = false } = {}) {
       .find(line => /ERROR:/i.test(line)) || text.split(/\r?\n/).at(-1) || 'yt-dlp failed';
   const cleaned = errorLine.replace(/^ERROR:\s*/i, '').trim();
   if (!hasCookieBrowser && /(fresh cookies|cookies-from-browser|sign in|login required|http error 412)/i.test(cleaned)) {
-    return `${cleaned} — 请在下方「Cookie」选择已打开该站点的浏览器（如 Chrome）后重试。`;
+    return `${cleaned} — 该站点需要浏览器登录态，请先在当前浏览器中打开并登录该站点后重试。`;
   }
   return cleaned;
 }
@@ -169,25 +187,34 @@ export async function inspectVideo(rawUrl, options = {}) {
   if (!ytdlpPath) throw new Error('yt-dlp is not installed. Run setup first.');
   const { path: ffmpegPath } = await findWorkingExecutable('ffmpeg', ['-version']);
   const state = readState();
-  const cookieBrowser =
+  const rawCookie =
     options.cookieBrowser !== undefined ? options.cookieBrowser : state.settings.cookieBrowser;
+  const { browser, allowFallback } = resolveCookieBrowser(rawCookie, options.detectedBrowser);
 
-  const args = [...commonArgs({ cookieBrowser, ffmpegPath }), '--dump-single-json', '--', url];
-
-  let stdout;
-  try {
+  const runInspect = async activeBrowser => {
+    const args = [...commonArgs({ browser: activeBrowser, ffmpegPath }), '--dump-single-json', '--', url];
     const result = await execFileAsync(ytdlpPath, args, {
       timeout: 30_000,
       maxBuffer: 16 * 1024 * 1024,
       env: { ...process.env, PATH: buildAugmentedPath() },
     });
-    stdout = result.stdout;
+    return result.stdout;
+  };
+
+  let stdout;
+  try {
+    stdout = await runInspect(browser);
   } catch (error) {
-    throw new Error(
-      formatYtdlpError(error?.stderr || error?.message, {
-        hasCookieBrowser: Boolean(normalizeCookieBrowser(cookieBrowser)),
-      }),
-    );
+    const stderr = error?.stderr || error?.message || '';
+    if (browser && allowFallback && isCookieReadError(stderr)) {
+      try {
+        stdout = await runInspect('');
+      } catch (retryError) {
+        throw new Error(formatYtdlpError(retryError?.stderr || retryError?.message, { hasCookieBrowser: false }));
+      }
+    } else {
+      throw new Error(formatYtdlpError(stderr, { hasCookieBrowser: Boolean(browser) }));
+    }
   }
 
   const data = JSON.parse(stdout);
@@ -228,98 +255,112 @@ export async function downloadVideo(input, onProgress, signal) {
   mkdirSync(outputDir, { recursive: true });
 
   const quality = typeof input?.quality === 'string' ? input.quality : 'best';
-  const cookieBrowser =
+  const rawCookie =
     input?.cookieBrowser !== undefined ? input.cookieBrowser : state.settings.cookieBrowser;
-  const subtitles =
-    input?.subtitles !== undefined ? Boolean(input.subtitles) : state.settings.subtitles;
+  const { browser, allowFallback } = resolveCookieBrowser(rawCookie, input?.detectedBrowser);
+  const subtitles = Boolean(input?.subtitles);
 
   const marker = '__MEARL_FILEPATH__:';
-  const args = [
-    ...commonArgs({ cookieBrowser, ffmpegPath }),
-    ...buildFormatArgs(quality, Boolean(ffmpegPath)),
-    '--newline',
-    '--progress',
-    '--no-overwrites',
-    '-o',
-    joinOutputTemplate(outputDir),
-    '--print',
-    `after_move:${marker}%(filepath)s`,
-  ];
+  const runDownload = activeBrowser => {
+    const args = [
+      ...commonArgs({ browser: activeBrowser, ffmpegPath }),
+      ...buildFormatArgs(quality, Boolean(ffmpegPath)),
+      '--newline',
+      '--progress',
+      '--no-overwrites',
+      '-o',
+      joinOutputTemplate(outputDir),
+      '--print',
+      `after_move:${marker}%(filepath)s`,
+    ];
 
-  if (subtitles) {
-    args.push('--write-subs', '--write-auto-subs', '--sub-langs', 'zh.*,en.*,all,-live_chat');
-  }
-  args.push('--', url);
+    if (subtitles) {
+      args.push('--write-subs', '--write-auto-subs', '--sub-langs', 'zh.*,en.*,all,-live_chat');
+    }
+    args.push('--', url);
+
+    return new Promise((resolvePromise, rejectPromise) => {
+      const child = spawn(ytdlpPath, args, {
+        env: { ...process.env, PATH: buildAugmentedPath() },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+
+      let detectedPath = '';
+      const errors = [];
+
+      const handleLines = (chunk, isStderr) => {
+        for (const raw of chunk.toString('utf8').split(/\r?\n/)) {
+          const line = raw.trim();
+          if (!line) continue;
+          if (line.startsWith(marker)) {
+            detectedPath = line.slice(marker.length).trim();
+            continue;
+          }
+          if (isStderr) {
+            errors.push(line);
+            if (errors.length > 12) errors.shift();
+          }
+          const progress = parseProgressLine(line);
+          if (progress) {
+            if (progress.stage === 'downloading') {
+              const parts = [`${progress.percent.toFixed(1)}%`];
+              if (progress.total) parts.push(progress.total);
+              if (progress.speed) parts.push(progress.speed);
+              if (progress.eta) parts.push(`ETA ${progress.eta}`);
+              onProgress?.(`Downloading ${parts.join(' · ')}`);
+            } else if (progress.stage === 'merging') {
+              onProgress?.('Merging video and audio...');
+            } else if (progress.stage === 'exists') {
+              onProgress?.('File already exists');
+            }
+          }
+        }
+      };
+
+      child.stdout.on('data', chunk => handleLines(chunk, false));
+      child.stderr.on('data', chunk => handleLines(chunk, true));
+
+      const onAbort = () => child.kill('SIGTERM');
+      signal?.addEventListener('abort', onAbort, { once: true });
+
+      child.on('error', error => {
+        signal?.removeEventListener('abort', onAbort);
+        rejectPromise(error);
+      });
+      child.on('close', code => {
+        signal?.removeEventListener('abort', onAbort);
+        if (signal?.aborted) {
+          rejectPromise(new Error('Download cancelled'));
+          return;
+        }
+        if (code === 0) {
+          resolvePromise({ filePath: detectedPath });
+        } else {
+          rejectPromise(Object.assign(new Error(errors.join('\n') || `yt-dlp exited with ${code}`), { stderr: errors.join('\n') }));
+        }
+      });
+    });
+  };
 
   onProgress?.('Starting download...');
 
-  const { filePath } = await new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn(ytdlpPath, args, {
-      env: { ...process.env, PATH: buildAugmentedPath() },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-
-    let detectedPath = '';
-    const errors = [];
-
-    const handleLines = (chunk, isStderr) => {
-      for (const raw of chunk.toString('utf8').split(/\r?\n/)) {
-        const line = raw.trim();
-        if (!line) continue;
-        if (line.startsWith(marker)) {
-          detectedPath = line.slice(marker.length).trim();
-          continue;
-        }
-        if (isStderr) {
-          errors.push(line);
-          if (errors.length > 12) errors.shift();
-        }
-        const progress = parseProgressLine(line);
-        if (progress) {
-          if (progress.stage === 'downloading') {
-            const parts = [`${progress.percent.toFixed(1)}%`];
-            if (progress.total) parts.push(progress.total);
-            if (progress.speed) parts.push(progress.speed);
-            if (progress.eta) parts.push(`ETA ${progress.eta}`);
-            onProgress?.(`Downloading ${parts.join(' · ')}`);
-          } else if (progress.stage === 'merging') {
-            onProgress?.('Merging video and audio...');
-          } else if (progress.stage === 'exists') {
-            onProgress?.('File already exists');
-          }
-        }
+  let filePath = '';
+  try {
+    ({ filePath } = await runDownload(browser));
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    const stderr = error?.stderr || error?.message || '';
+    if (browser && allowFallback && isCookieReadError(stderr)) {
+      onProgress?.('Retrying without browser cookies...');
+      try {
+        ({ filePath } = await runDownload(''));
+      } catch (retryError) {
+        throw new Error(formatYtdlpError(retryError?.stderr || retryError?.message, { hasCookieBrowser: false }));
       }
-    };
-
-    child.stdout.on('data', chunk => handleLines(chunk, false));
-    child.stderr.on('data', chunk => handleLines(chunk, true));
-
-    const onAbort = () => child.kill('SIGTERM');
-    signal?.addEventListener('abort', onAbort, { once: true });
-
-    child.on('error', error => {
-      signal?.removeEventListener('abort', onAbort);
-      rejectPromise(error);
-    });
-    child.on('close', code => {
-      signal?.removeEventListener('abort', onAbort);
-      if (signal?.aborted) {
-        rejectPromise(new Error('Download cancelled'));
-        return;
-      }
-      if (code === 0) {
-        resolvePromise({ filePath: detectedPath });
-      } else {
-        rejectPromise(
-          new Error(
-            formatYtdlpError(errors.join('\n') || `yt-dlp exited with ${code}`, {
-              hasCookieBrowser: Boolean(normalizeCookieBrowser(cookieBrowser)),
-            }),
-          ),
-        );
-      }
-    });
-  });
+    } else {
+      throw new Error(formatYtdlpError(stderr, { hasCookieBrowser: Boolean(browser) }));
+    }
+  }
 
   let sizeBytes;
   if (filePath && existsSync(filePath)) {
