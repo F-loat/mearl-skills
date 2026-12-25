@@ -18,6 +18,18 @@ const KNOWN_PLATFORMS = [
   { pattern: /(^|\.)vimeo\.com$/i, label: 'Vimeo' },
 ];
 
+export function normalizeVideoUrl(parsed) {
+  // Douyin web feeds (e.g. /jingxuan, /search, /user) open videos via ?modal_id=<id>,
+  // while yt-dlp expects the canonical /video/<id> URL.
+  if (/(^|\.)douyin\.com$/i.test(parsed.hostname)) {
+    const modalId = parsed.searchParams.get('modal_id');
+    if (modalId && /^\d{6,30}$/.test(modalId)) {
+      return `https://www.douyin.com/video/${modalId}`;
+    }
+  }
+  return parsed.href;
+}
+
 export function validateVideoUrl(raw) {
   if (typeof raw !== 'string') throw new Error('Please provide a valid HTTP(S) video URL.');
   const trimmed = raw.trim();
@@ -33,7 +45,7 @@ export function validateVideoUrl(raw) {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('Only HTTP and HTTPS video URLs are supported.');
   }
-  return parsed.href;
+  return normalizeVideoUrl(parsed);
 }
 
 export function detectPlatform(url) {
@@ -137,14 +149,18 @@ function commonArgs({ cookieBrowser, ffmpegPath }) {
   return args;
 }
 
-function formatYtdlpError(raw) {
+function formatYtdlpError(raw, { hasCookieBrowser = false } = {}) {
   const text = String(raw || '').trim();
   const errorLine =
     text
       .split(/\r?\n/)
       .reverse()
       .find(line => /ERROR:/i.test(line)) || text.split(/\r?\n/).at(-1) || 'yt-dlp failed';
-  return errorLine.replace(/^ERROR:\s*/i, '').trim();
+  const cleaned = errorLine.replace(/^ERROR:\s*/i, '').trim();
+  if (!hasCookieBrowser && /(fresh cookies|cookies-from-browser|sign in|login required|http error 412)/i.test(cleaned)) {
+    return `${cleaned} — 请在下方「Cookie」选择已打开该站点的浏览器（如 Chrome）后重试。`;
+  }
+  return cleaned;
 }
 
 export async function inspectVideo(rawUrl, options = {}) {
@@ -167,7 +183,11 @@ export async function inspectVideo(rawUrl, options = {}) {
     });
     stdout = result.stdout;
   } catch (error) {
-    throw new Error(formatYtdlpError(error?.stderr || error?.message));
+    throw new Error(
+      formatYtdlpError(error?.stderr || error?.message, {
+        hasCookieBrowser: Boolean(normalizeCookieBrowser(cookieBrowser)),
+      }),
+    );
   }
 
   const data = JSON.parse(stdout);
@@ -290,7 +310,13 @@ export async function downloadVideo(input, onProgress, signal) {
       if (code === 0) {
         resolvePromise({ filePath: detectedPath });
       } else {
-        rejectPromise(new Error(formatYtdlpError(errors.join('\n') || `yt-dlp exited with ${code}`)));
+        rejectPromise(
+          new Error(
+            formatYtdlpError(errors.join('\n') || `yt-dlp exited with ${code}`, {
+              hasCookieBrowser: Boolean(normalizeCookieBrowser(cookieBrowser)),
+            }),
+          ),
+        );
       }
     });
   });

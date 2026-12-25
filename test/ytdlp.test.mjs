@@ -12,10 +12,14 @@ import {
   validateVideoUrl,
 } from '../skills/video-downloader/scripts/ytdlp.mjs';
 
-test('validateVideoUrl accepts http/https URLs and rejects unsafe inputs', () => {
+test('validateVideoUrl accepts http/https URLs, normalizes Douyin modal_id URLs and rejects unsafe inputs', () => {
   assert.equal(
     validateVideoUrl(' https://www.bilibili.com/video/BV1xx411c7mD '),
     'https://www.bilibili.com/video/BV1xx411c7mD',
+  );
+  assert.equal(
+    validateVideoUrl('https://www.douyin.com/jingxuan?modal_id=7713151765624950058'),
+    'https://www.douyin.com/video/7713151765624950058',
   );
   assert.throws(() => validateVideoUrl('file:///etc/passwd'));
   assert.throws(() => validateVideoUrl('--exec=evil'));
