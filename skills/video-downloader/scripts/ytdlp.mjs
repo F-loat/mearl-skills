@@ -2,7 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { promisify } from 'node:util';
-import { buildAugmentedPath, findExecutable } from './deps.mjs';
+import { buildAugmentedPath, findWorkingExecutable } from './deps.mjs';
 import { appendHistory, normalizeCookieBrowser, readState } from './store.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -149,9 +149,9 @@ function formatYtdlpError(raw) {
 
 export async function inspectVideo(rawUrl, options = {}) {
   const url = validateVideoUrl(rawUrl);
-  const ytdlpPath = findExecutable('yt-dlp');
+  const { path: ytdlpPath } = await findWorkingExecutable('yt-dlp', ['--version']);
   if (!ytdlpPath) throw new Error('yt-dlp is not installed. Run setup first.');
-  const ffmpegPath = findExecutable('ffmpeg');
+  const { path: ffmpegPath } = await findWorkingExecutable('ffmpeg', ['-version']);
   const state = readState();
   const cookieBrowser =
     options.cookieBrowser !== undefined ? options.cookieBrowser : state.settings.cookieBrowser;
@@ -195,9 +195,9 @@ export async function inspectVideo(rawUrl, options = {}) {
 
 export async function downloadVideo(input, onProgress, signal) {
   const url = validateVideoUrl(input?.url);
-  const ytdlpPath = findExecutable('yt-dlp');
+  const { path: ytdlpPath } = await findWorkingExecutable('yt-dlp', ['--version']);
   if (!ytdlpPath) throw new Error('yt-dlp is not installed. Run setup first.');
-  const ffmpegPath = findExecutable('ffmpeg');
+  const { path: ffmpegPath } = await findWorkingExecutable('ffmpeg', ['-version']);
   const state = readState();
 
   const outputDir = resolve(

@@ -1,11 +1,11 @@
 import { execFile, spawn } from 'node:child_process';
-import { chmodSync, createWriteStream, existsSync, mkdirSync, renameSync, unlinkSync } from 'node:fs';
+import { chmodSync, createWriteStream, existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
-import { managedBinDir } from './store.mjs';
+import { managedBinDir, pluginDataDir } from './store.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -40,14 +40,19 @@ export function ytdlpReleaseAsset(
   return null;
 }
 
-export function findExecutable(tool) {
+export function findAllExecutables(tool) {
   const file = binaryName(tool);
   const dirs = buildAugmentedPath().split(delimiter).filter(Boolean);
+  const matches = [];
   for (const dir of dirs) {
     const full = join(dir, file);
-    if (existsSync(full)) return full;
+    if (existsSync(full)) matches.push(full);
   }
-  return null;
+  return matches;
+}
+
+export function findExecutable(tool) {
+  return findAllExecutables(tool)[0] || null;
 }
 
 async function readVersion(executable, args) {
@@ -57,47 +62,83 @@ async function readVersion(executable, args) {
       env: { ...process.env, PATH: buildAugmentedPath() },
     });
     const firstLine = stdout.split(/\r?\n/).find(line => line.trim()) || '';
-    return firstLine.trim();
+    return firstLine.trim() || null;
   } catch {
     return null;
   }
 }
 
+export async function findWorkingExecutable(tool, versionArgs) {
+  for (const candidate of findAllExecutables(tool)) {
+    const version = await readVersion(candidate, versionArgs);
+    if (version) return { path: candidate, version };
+  }
+  return { path: null, version: null };
+}
+
+export async function findSuitablePython3() {
+  const names = ['python3', 'python3.15', 'python3.14', 'python3.13', 'python3.12', 'python3.11', 'python3.10'];
+  const seen = new Set();
+  for (const name of names) {
+    for (const candidate of findAllExecutables(name)) {
+      if (seen.has(candidate)) continue;
+      seen.add(candidate);
+      try {
+        const { stdout } = await execFileAsync(
+          candidate,
+          ['-c', 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")'],
+          { timeout: 4_000, env: { ...process.env, PATH: buildAugmentedPath() } },
+        );
+        const match = stdout.trim().match(/^(\d+)\.(\d+)$/);
+        if (match && (Number(match[1]) > 3 || (Number(match[1]) === 3 && Number(match[2]) >= 10))) {
+          return candidate;
+        }
+      } catch {
+        // Try next candidate.
+      }
+    }
+  }
+  return null;
+}
+
 export async function inspectDependencies() {
   const managedDir = managedBinDir();
-  const ytdlpPath = findExecutable('yt-dlp');
-  const ffmpegPath = findExecutable('ffmpeg');
+  const [ytdlpFound, ffmpegFound] = await Promise.all([
+    findWorkingExecutable('yt-dlp', ['--version']),
+    findWorkingExecutable('ffmpeg', ['-version']),
+  ]);
   const brewPath = process.platform !== 'win32' ? findExecutable('brew') : null;
   const wingetPath = process.platform === 'win32' ? findExecutable('winget') : null;
 
-  const [ytdlpVersion, ffmpegRawVersion] = await Promise.all([
-    ytdlpPath ? readVersion(ytdlpPath, ['--version']) : null,
-    ffmpegPath ? readVersion(ffmpegPath, ['-version']) : null,
-  ]);
-
-  const ffmpegVersion = ffmpegRawVersion
-    ? (ffmpegRawVersion.match(/ffmpeg version\s+([^\s]+)/i)?.[1] ?? ffmpegRawVersion)
+  const ffmpegVersion = ffmpegFound.version
+    ? (ffmpegFound.version.match(/ffmpeg version\s+([^\s]+)/i)?.[1] ?? ffmpegFound.version)
     : null;
 
-  const canAutoInstallYtdlp = Boolean(ytdlpReleaseAsset() || brewPath || wingetPath);
-  const canAutoInstallFfmpeg = Boolean(brewPath || wingetPath);
+  // On macOS, Chrome's Native Host inherits browser quarantine propagation, so running `brew install`
+  // inside the extension can taint downloaded `.dylib` bottles. Prefer pure-Python installation when
+  // a working Python >= 3.10 is present; otherwise guide the user to run Homebrew in Terminal.
+  const canAutoInstallYtdlp =
+    process.platform === 'darwin'
+      ? Boolean(await findSuitablePython3())
+      : Boolean(ytdlpReleaseAsset() || brewPath || wingetPath);
+  const canAutoInstallFfmpeg = process.platform !== 'darwin' && Boolean(brewPath || wingetPath);
 
   return {
     platform: process.platform,
     arch: process.arch,
     managedBinDir: managedDir,
     ytdlp: {
-      installed: Boolean(ytdlpPath),
-      path: ytdlpPath,
-      version: ytdlpVersion,
-      managed: Boolean(ytdlpPath && dirname(ytdlpPath) === managedDir),
+      installed: Boolean(ytdlpFound.path),
+      path: ytdlpFound.path,
+      version: ytdlpFound.version,
+      managed: Boolean(ytdlpFound.path && dirname(ytdlpFound.path) === managedDir),
       canAutoInstall: canAutoInstallYtdlp,
     },
     ffmpeg: {
-      installed: Boolean(ffmpegPath),
-      path: ffmpegPath,
+      installed: Boolean(ffmpegFound.path),
+      path: ffmpegFound.path,
       version: ffmpegVersion,
-      managed: Boolean(ffmpegPath && dirname(ffmpegPath) === managedDir),
+      managed: Boolean(ffmpegFound.path && dirname(ffmpegFound.path) === managedDir),
       canAutoInstall: canAutoInstallFfmpeg,
     },
     packageManager: brewPath ? 'brew' : wingetPath ? 'winget' : null,
@@ -179,25 +220,75 @@ async function downloadFile(url, destPath, onProgress, signal) {
   }
 }
 
+async function installWithPythonVenv(python3Path, onProgress, signal) {
+  const venvDir = join(pluginDataDir(), 'venv');
+  const venvBin = join(venvDir, process.platform === 'win32' ? 'Scripts' : 'bin');
+  const venvPip = join(venvBin, binaryName('pip'));
+  const venvYtdlp = join(venvBin, binaryName('yt-dlp'));
+  const binDir = managedBinDir();
+  const wrapperPath = join(binDir, binaryName('yt-dlp'));
+
+  if (!existsSync(venvPip)) {
+    onProgress?.('Creating isolated Python environment...');
+    await runCommandWithProgress(python3Path, ['-m', 'venv', venvDir], onProgress, signal);
+  }
+  onProgress?.('Installing yt-dlp via pip...');
+  await runCommandWithProgress(
+    venvPip,
+    ['install', '--upgrade', '--no-input', '--disable-pip-version-check', 'yt-dlp'],
+    onProgress,
+    signal,
+  );
+  mkdirSync(binDir, { recursive: true });
+  const quote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
+  writeFileSync(wrapperPath, `#!/bin/sh\nexec ${quote(venvYtdlp)} "$@"\n`, 'utf8');
+  chmodSync(wrapperPath, 0o755);
+  const version = await readVersion(wrapperPath, ['--version']);
+  if (!version) throw new Error('Installed yt-dlp failed to execute.');
+  onProgress?.(`yt-dlp ${version} installed`);
+  return wrapperPath;
+}
+
+async function installZipappWithPython(python3Path, onProgress, signal) {
+  const dir = managedBinDir();
+  const pyzPath = join(dir, 'yt-dlp.pyz');
+  const wrapperPath = join(dir, binaryName('yt-dlp'));
+  const url = `${YTDLP_RELEASE_BASE}/yt-dlp`;
+  onProgress?.('Downloading yt-dlp Python package from GitHub Releases...');
+  await downloadFile(url, pyzPath, onProgress, signal);
+  const quote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
+  const wrapper = `#!/bin/sh\nexec ${quote(python3Path)} ${quote(pyzPath)} "$@"\n`;
+  writeFileSync(wrapperPath, wrapper, 'utf8');
+  chmodSync(wrapperPath, 0o755);
+  const version = await readVersion(wrapperPath, ['--version']);
+  if (!version) throw new Error('Downloaded yt-dlp failed to execute with local Python 3.');
+  onProgress?.(`yt-dlp ${version} installed`);
+  return wrapperPath;
+}
+
 export async function installYtdlp(onProgress, signal) {
   const brew = process.platform !== 'win32' ? findExecutable('brew') : null;
   const dest = join(managedBinDir(), binaryName('yt-dlp'));
 
-  // On macOS, prefer Homebrew (runs via signed Python, avoiding Gatekeeper warnings on unsigned PyInstaller binaries).
-  if (process.platform === 'darwin' && brew) {
-    onProgress?.('Installing yt-dlp via Homebrew...');
-    await runCommandWithProgress(brew, ['install', 'yt-dlp'], onProgress, signal);
-    try {
-      if (existsSync(dest)) unlinkSync(dest);
-    } catch {
-      // Ignore cleanup errors for an older managed binary.
+  // On macOS, only install pure-Python yt-dlp into an isolated venv via a verified Python >= 3.10.
+  // Never download Mach-O binaries or run `brew install` under Chrome's quarantine-propagating Native Host.
+  if (process.platform === 'darwin') {
+    const python3 = await findSuitablePython3();
+    if (python3) {
+      try {
+        return await installWithPythonVenv(python3, onProgress, signal);
+      } catch (venvError) {
+        if (signal?.aborted) throw venvError;
+        onProgress?.('pip install failed, falling back to official zipapp...');
+        return installZipappWithPython(python3, onProgress, signal);
+      }
     }
-    onProgress?.('yt-dlp installed');
-    return findExecutable('yt-dlp');
+    throw new Error(
+      'No working Python 3.10+ found. Please run `brew install yt-dlp` in Terminal to avoid macOS Gatekeeper warnings.',
+    );
   }
 
-  const hasPython3 = process.platform === 'darwin' && Boolean(findExecutable('python3'));
-  const asset = ytdlpReleaseAsset(process.platform, process.arch, { hasPython3 });
+  const asset = ytdlpReleaseAsset(process.platform, process.arch);
   if (asset) {
     const url = `${YTDLP_RELEASE_BASE}/${asset}`;
     onProgress?.(`Downloading ${asset} from GitHub Releases...`);
@@ -210,7 +301,7 @@ export async function installYtdlp(onProgress, signal) {
       if (brew) {
         onProgress?.('Direct download failed, falling back to Homebrew...');
         await runCommandWithProgress(brew, ['install', 'yt-dlp'], onProgress, signal);
-        return findExecutable('yt-dlp');
+        return (await findWorkingExecutable('yt-dlp', ['--version'])).path;
       }
       throw downloadError;
     }
@@ -218,7 +309,7 @@ export async function installYtdlp(onProgress, signal) {
   if (brew) {
     onProgress?.('Installing yt-dlp via Homebrew...');
     await runCommandWithProgress(brew, ['install', 'yt-dlp'], onProgress, signal);
-    return findExecutable('yt-dlp');
+    return (await findWorkingExecutable('yt-dlp', ['--version'])).path;
   }
   const winget = process.platform === 'win32' ? findExecutable('winget') : null;
   if (winget) {
@@ -229,12 +320,17 @@ export async function installYtdlp(onProgress, signal) {
       onProgress,
       signal,
     );
-    return findExecutable('yt-dlp');
+    return (await findWorkingExecutable('yt-dlp', ['--version'])).path;
   }
   throw new Error('Automatic yt-dlp installation is not supported on this platform. Please install yt-dlp manually.');
 }
 
 export async function installFfmpeg(onProgress, signal) {
+  if (process.platform === 'darwin') {
+    throw new Error(
+      'Please run `brew install ffmpeg` in Terminal so macOS does not quarantine downloaded libraries.',
+    );
+  }
   const brew = process.platform !== 'win32' ? findExecutable('brew') : null;
   if (brew) {
     onProgress?.('Installing ffmpeg via Homebrew...');

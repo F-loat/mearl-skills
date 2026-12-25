@@ -21,6 +21,8 @@
       installAll: '一键安装全部',
       installing: '安装中…',
       install: '一键安装',
+      copyCmd: '复制命令',
+      cmdCopied: '安装命令已复制，请在终端运行',
       updateYtdlp: '更新 yt-dlp',
       installed: '已就绪',
       missing: '未安装',
@@ -62,6 +64,8 @@
       installAll: 'Install missing',
       installing: 'Installing…',
       install: 'Install',
+      copyCmd: 'Copy command',
+      cmdCopied: 'Install command copied — run it in Terminal',
       updateYtdlp: 'Update yt-dlp',
       installed: 'Ready',
       missing: 'Missing',
@@ -512,7 +516,22 @@
       }
     };
 
+    const copyInstallCommand = async pkg => {
+      const cmd = deps?.platform === 'win32'
+        ? pkg === 'ffmpeg' ? 'winget install -e --id Gyan.FFmpeg' : 'winget install -e --id yt-dlp.yt-dlp'
+        : `brew install ${pkg}`;
+      try {
+        await window.mearl.invoke('host.clipboard.writeText', { text: cmd });
+        void window.mearl.invoke('host.toast', { message: L.cmdCopied, type: 'info' });
+      } catch (err) {
+        setError(err?.message || String(err));
+      }
+    };
+
     const missingAny = deps && (!deps.ytdlp.installed || !deps.ffmpeg.installed);
+    const canInstallAny = Boolean(
+      deps && ((!deps.ytdlp.installed && deps.ytdlp.canAutoInstall) || (!deps.ffmpeg.installed && deps.ffmpeg.canAutoInstall)),
+    );
     const canDownload = Boolean(deps?.ytdlp?.installed && url.trim() && !downloadTask && !setupTask);
     const qualityOptions = info?.qualities?.length
       ? [{ id: 'best', label: L.bestQuality }, ...info.qualities.slice(0, 5)]
@@ -532,16 +551,18 @@
                 <p class="deps-subtitle">${L.depsHint}</p>
               </div>
               <div class="row">
-                <button
-                  type="button"
-                  class="btn btn-primary btn-sm"
-                  disabled=${Boolean(setupTask)}
-                  onClick=${() => runSetup('all')}
-                >
-                  ${setupTask
-                    ? html`<${Icon} name="loader" className="icon-sm spin" /> ${L.installing}`
-                    : html`<${Icon} name="download" className="icon-sm" /> ${L.installAll}`}
-                </button>
+                ${canInstallAny && html`
+                  <button
+                    type="button"
+                    class="btn btn-primary btn-sm"
+                    disabled=${Boolean(setupTask)}
+                    onClick=${() => runSetup('all')}
+                  >
+                    ${setupTask
+                      ? html`<${Icon} name="loader" className="icon-sm spin" /> ${L.installing}`
+                      : html`<${Icon} name="download" className="icon-sm" /> ${L.installAll}`}
+                  </button>
+                `}
                 <button
                   type="button"
                   class="icon-btn"
@@ -567,16 +588,26 @@
                   </div>
                   <div class="dep-desc truncate">${L.ytdlpDesc}</div>
                 </div>
-                ${!deps.ytdlp.installed && html`
-                  <button
-                    type="button"
-                    class="btn btn-sm"
-                    disabled=${Boolean(setupTask) || !deps.ytdlp.canAutoInstall}
-                    onClick=${() => runSetup('yt-dlp')}
-                  >
-                    ${L.install}
-                  </button>
-                `}
+                ${!deps.ytdlp.installed && (deps.ytdlp.canAutoInstall
+                  ? html`
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        disabled=${Boolean(setupTask)}
+                        onClick=${() => runSetup('yt-dlp')}
+                      >
+                        ${L.install}
+                      </button>
+                    `
+                  : html`
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        onClick=${() => copyInstallCommand('yt-dlp')}
+                      >
+                        ${L.copyCmd}
+                      </button>
+                    `)}
               </div>
 
               <div class="dep-tile">
@@ -590,16 +621,26 @@
                   </div>
                   <div class="dep-desc truncate">${L.ffmpegDesc}</div>
                 </div>
-                ${!deps.ffmpeg.installed && html`
-                  <button
-                    type="button"
-                    class="btn btn-sm"
-                    disabled=${Boolean(setupTask) || !deps.ffmpeg.canAutoInstall}
-                    onClick=${() => runSetup('ffmpeg')}
-                  >
-                    ${L.install}
-                  </button>
-                `}
+                ${!deps.ffmpeg.installed && (deps.ffmpeg.canAutoInstall
+                  ? html`
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        disabled=${Boolean(setupTask)}
+                        onClick=${() => runSetup('ffmpeg')}
+                      >
+                        ${L.install}
+                      </button>
+                    `
+                  : html`
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        onClick=${() => copyInstallCommand('ffmpeg')}
+                      >
+                        ${L.copyCmd}
+                      </button>
+                    `)}
               </div>
             </div>
 
