@@ -1,9 +1,9 @@
 {
-  "name": "mearl-video-downloader",
+  "name": "mearl-skills",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Mearl community Skill & Toolbox plugin for downloading videos via local yt-dlp and ffmpeg",
+  "description": "Community Skills & Toolbox plugins for Mearl",
   "scripts": {
     "test": "node --test test/*.test.mjs"
   },

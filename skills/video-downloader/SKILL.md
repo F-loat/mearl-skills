@@ -3,7 +3,7 @@ name: video-downloader
 description: 通过本地 yt-dlp 与 ffmpeg 下载 Bilibili、抖音、Instagram、YouTube 等平台视频、音频与字幕，并在工具箱中提供一键安装依赖与进度管理。适用于用户明确要求下载或解析指定视频链接；仅限个人学习与合法授权内容备份。
 install:
   description: 安装并注册视频下载社区插件与工具箱界面
-  command: npx @mearl/setup plugin install F-loat/mearl-video-downloader --skill video-downloader
+  command: npx @mearl/setup plugin install F-loat/mearl-skills --skill video-downloader
 version: "0.1.0"
 ---
 
