@@ -139,8 +139,19 @@
     return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
   }
 
-  function parsePercent(text) {
-    const match = String(text || '').match(/(\d+(?:\.\d+)?)%/);
+  function formatProgress(progress, fallback = '') {
+    if (!progress) return fallback;
+    if (typeof progress === 'string') return progress;
+    if (typeof progress.message === 'string' && progress.message) return progress.message;
+    return fallback;
+  }
+
+  function parsePercent(progress) {
+    if (progress && typeof progress === 'object' && Number.isFinite(progress.percent)) {
+      return Math.min(100, Math.max(0, Number(progress.percent)));
+    }
+    const text = formatProgress(progress);
+    const match = text.match(/(\d+(?:\.\d+)?)%/);
     return match ? Math.min(100, Math.max(0, Number(match[1]))) : null;
   }
 
@@ -209,15 +220,19 @@
     const [error, setError] = useState('');
 
     const mountedRef = useRef(true);
+    const unmountAbortRef = useRef(null);
     const detectedPlatform = useMemo(() => detectPlatform(url), [url]);
 
     useEffect(() => {
       mountedRef.current = true;
+      const controller = new AbortController();
+      unmountAbortRef.current = controller;
       const unsub = window.mearl.onContextChange?.(next => {
         if (next?.locale) setLocale(next.locale);
       });
       return () => {
         mountedRef.current = false;
+        controller.abort();
         unsub?.();
       };
     }, []);
@@ -245,6 +260,78 @@
       }
     };
 
+    const attachSetupTask = async (taskId, target, initialProgress) => {
+      const signal = unmountAbortRef.current?.signal;
+      setSetupTask({
+        taskId,
+        target,
+        message: formatProgress(initialProgress, L.installing),
+        percent: parsePercent(initialProgress),
+      });
+      try {
+        const result = await window.mearl.waitTask(taskId, {
+          timeoutMs: 10 * 60 * 1000,
+          signal,
+          onProgress: progress => {
+            if (!mountedRef.current) return;
+            setSetupTask(prev =>
+              prev
+                ? {
+                    ...prev,
+                    message: formatProgress(progress, L.installing),
+                    percent: parsePercent(progress),
+                  }
+                : null,
+            );
+          },
+        });
+        if (!mountedRef.current) return;
+        if (result?.status) setDeps(result.status);
+        else await refreshDeps();
+        void window.mearl.invoke('host.toast', { message: L.setupDone, type: 'success' });
+      } catch (err) {
+        if (signal?.aborted || !mountedRef.current) return;
+        setError(err?.message || String(err));
+      } finally {
+        if (mountedRef.current) setSetupTask(null);
+      }
+    };
+
+    const attachDownloadTask = async (taskId, initialProgress) => {
+      const signal = unmountAbortRef.current?.signal;
+      setDownloadTask({
+        taskId,
+        message: formatProgress(initialProgress, L.downloading),
+        percent: parsePercent(initialProgress),
+      });
+      try {
+        await window.mearl.waitTask(taskId, {
+          timeoutMs: 30 * 60 * 1000,
+          signal,
+          onProgress: progress => {
+            if (!mountedRef.current) return;
+            setDownloadTask(prev =>
+              prev
+                ? {
+                    ...prev,
+                    message: formatProgress(progress, L.downloading),
+                    percent: parsePercent(progress),
+                  }
+                : null,
+            );
+          },
+        });
+        if (!mountedRef.current) return;
+        await refreshState();
+        void window.mearl.invoke('host.toast', { message: L.downloadDone, type: 'success' });
+      } catch (err) {
+        if (signal?.aborted || !mountedRef.current) return;
+        setError(err?.message || String(err));
+      } finally {
+        if (mountedRef.current) setDownloadTask(null);
+      }
+    };
+
     useEffect(() => {
       void refreshDeps();
       void refreshState();
@@ -256,6 +343,25 @@
           }
         })
         .catch(() => {});
+      if (typeof window.mearl.listTasks === 'function') {
+        void window.mearl
+          .listTasks({ activeOnly: true })
+          .then(result => {
+            if (!mountedRef.current) return;
+            const tasks = Array.isArray(result?.tasks) ? result.tasks : [];
+            const activeSetup = tasks.find(t => t?.command === 'setup');
+            if (activeSetup) {
+              const id = activeSetup.taskId || activeSetup.id;
+              if (id) void attachSetupTask(id, 'all', activeSetup.progress);
+            }
+            const activeDownload = tasks.find(t => t?.command === 'download');
+            if (activeDownload) {
+              const id = activeDownload.taskId || activeDownload.id;
+              if (id) void attachDownloadTask(id, activeDownload.progress);
+            }
+          })
+          .catch(() => {});
+      }
     }, []);
 
     const fillCurrentTab = async () => {
@@ -298,24 +404,9 @@
           input: { target },
           executionTimeoutMs: 10 * 60 * 1000,
         });
-        setSetupTask({ taskId: started.taskId, target, message: L.installing, percent: null });
-        const result = await window.mearl.waitTask(started.taskId, {
-          timeoutMs: 10 * 60 * 1000,
-          onProgress: message => {
-            if (!mountedRef.current) return;
-            setSetupTask(prev =>
-              prev ? { ...prev, message: String(message || L.installing), percent: parsePercent(message) } : null,
-            );
-          },
-        });
-        if (!mountedRef.current) return;
-        if (result?.status) setDeps(result.status);
-        else await refreshDeps();
-        void window.mearl.invoke('host.toast', { message: L.setupDone, type: 'success' });
+        await attachSetupTask(started.taskId, target, null);
       } catch (err) {
         if (mountedRef.current) setError(err?.message || String(err));
-      } finally {
-        if (mountedRef.current) setSetupTask(null);
       }
     };
 
@@ -389,23 +480,9 @@
           },
           executionTimeoutMs: 30 * 60 * 1000,
         });
-        setDownloadTask({ taskId: started.taskId, message: L.downloading, percent: null });
-        await window.mearl.waitTask(started.taskId, {
-          timeoutMs: 30 * 60 * 1000,
-          onProgress: message => {
-            if (!mountedRef.current) return;
-            setDownloadTask(prev =>
-              prev ? { ...prev, message: String(message || L.downloading), percent: parsePercent(message) } : null,
-            );
-          },
-        });
-        if (!mountedRef.current) return;
-        await refreshState();
-        void window.mearl.invoke('host.toast', { message: L.downloadDone, type: 'success' });
+        await attachDownloadTask(started.taskId, null);
       } catch (err) {
         if (mountedRef.current) setError(err?.message || String(err));
-      } finally {
-        if (mountedRef.current) setDownloadTask(null);
       }
     };
 
