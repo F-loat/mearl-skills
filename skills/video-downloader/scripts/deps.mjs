@@ -86,7 +86,7 @@ export async function findSuitablePython3() {
       try {
         const { stdout } = await execFileAsync(
           candidate,
-          ['-c', 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")'],
+          ['-c', 'import sqlite3, sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")'],
           { timeout: 4_000, env: { ...process.env, PATH: buildAugmentedPath() } },
         );
         const match = stdout.trim().match(/^(\d+)\.(\d+)$/);
