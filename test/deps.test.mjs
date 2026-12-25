@@ -4,6 +4,7 @@ import { binaryName, ytdlpReleaseAsset } from '../skills/video-downloader/script
 
 test('ytdlpReleaseAsset selects official release binaries per platform and arch', () => {
   assert.equal(ytdlpReleaseAsset('darwin', 'arm64'), 'yt-dlp_macos');
+  assert.equal(ytdlpReleaseAsset('darwin', 'arm64', { hasPython3: true }), 'yt-dlp');
   assert.equal(ytdlpReleaseAsset('darwin', 'x64'), 'yt-dlp_macos');
   assert.equal(ytdlpReleaseAsset('win32', 'x64'), 'yt-dlp.exe');
   assert.equal(ytdlpReleaseAsset('linux', 'x64'), 'yt-dlp_linux');

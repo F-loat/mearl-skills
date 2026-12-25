@@ -26,8 +26,12 @@ export function binaryName(tool, platform = process.platform) {
   return platform === 'win32' ? `${tool}.exe` : tool;
 }
 
-export function ytdlpReleaseAsset(platform = process.platform, arch = process.arch) {
-  if (platform === 'darwin') return 'yt-dlp_macos';
+export function ytdlpReleaseAsset(
+  platform = process.platform,
+  arch = process.arch,
+  { hasPython3 = false } = {},
+) {
+  if (platform === 'darwin') return hasPython3 ? 'yt-dlp' : 'yt-dlp_macos';
   if (platform === 'win32') return 'yt-dlp.exe';
   if (platform === 'linux') {
     if (arch === 'arm64') return 'yt-dlp_linux_aarch64';
@@ -176,8 +180,24 @@ async function downloadFile(url, destPath, onProgress, signal) {
 }
 
 export async function installYtdlp(onProgress, signal) {
-  const asset = ytdlpReleaseAsset();
+  const brew = process.platform !== 'win32' ? findExecutable('brew') : null;
   const dest = join(managedBinDir(), binaryName('yt-dlp'));
+
+  // On macOS, prefer Homebrew (runs via signed Python, avoiding Gatekeeper warnings on unsigned PyInstaller binaries).
+  if (process.platform === 'darwin' && brew) {
+    onProgress?.('Installing yt-dlp via Homebrew...');
+    await runCommandWithProgress(brew, ['install', 'yt-dlp'], onProgress, signal);
+    try {
+      if (existsSync(dest)) unlinkSync(dest);
+    } catch {
+      // Ignore cleanup errors for an older managed binary.
+    }
+    onProgress?.('yt-dlp installed');
+    return findExecutable('yt-dlp');
+  }
+
+  const hasPython3 = process.platform === 'darwin' && Boolean(findExecutable('python3'));
+  const asset = ytdlpReleaseAsset(process.platform, process.arch, { hasPython3 });
   if (asset) {
     const url = `${YTDLP_RELEASE_BASE}/${asset}`;
     onProgress?.(`Downloading ${asset} from GitHub Releases...`);
@@ -187,7 +207,6 @@ export async function installYtdlp(onProgress, signal) {
       return dest;
     } catch (downloadError) {
       if (signal?.aborted) throw downloadError;
-      const brew = process.platform !== 'win32' ? findExecutable('brew') : null;
       if (brew) {
         onProgress?.('Direct download failed, falling back to Homebrew...');
         await runCommandWithProgress(brew, ['install', 'yt-dlp'], onProgress, signal);
@@ -196,7 +215,6 @@ export async function installYtdlp(onProgress, signal) {
       throw downloadError;
     }
   }
-  const brew = process.platform !== 'win32' ? findExecutable('brew') : null;
   if (brew) {
     onProgress?.('Installing yt-dlp via Homebrew...');
     await runCommandWithProgress(brew, ['install', 'yt-dlp'], onProgress, signal);
