@@ -324,60 +324,13 @@ select:focus-visible {
   font-weight: 600;
 }
 
-/* Compact Settings Strip */
-.prefs-strip {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 12px;
-  padding-top: 8px;
-  border-top: 1px solid var(--border-subtle);
-  font-size: 11px;
-  color: var(--muted);
-}
-
-.pref-item {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-}
-
-.pref-select {
-  height: 24px;
-  padding: 0 6px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 5px;
-  background: var(--surface);
-  color: var(--text);
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.pref-dir {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  max-width: 190px;
-  height: 24px;
-  padding: 0 7px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 5px;
-  background: var(--surface);
-  color: var(--text);
-  font-size: 11px;
-}
-
-.pref-dir:hover {
-  background: var(--hover);
-}
-
 .pref-check {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   cursor: pointer;
   color: var(--text);
+  font-size: 11px;
   user-select: none;
 }
 
@@ -654,6 +607,34 @@ select:focus-visible {
   border-top: 1px solid var(--border-subtle);
   font-size: 10.5px;
   color: var(--muted);
+}
+
+.footer-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.footer-dir {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 150px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 4px;
+  color: var(--text);
+  transition: background-color 120ms;
+}
+
+.footer-dir:hover {
+  background: var(--hover);
+}
+
+.footer-sep {
+  opacity: 0.45;
 }
 
 .env-pill {

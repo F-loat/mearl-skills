@@ -871,21 +871,6 @@
               <span>${error}</span>
             </div>
           `}
-
-          <div class="prefs-strip">
-            <div class="pref-item">
-              <span>${L.saveTo}</span>
-              <button
-                type="button"
-                class="pref-dir"
-                title=${settings.outputDir}
-                onClick=${chooseOutputDir}
-              >
-                <${Icon} name="folder" className="icon-sm" />
-                <span class="truncate">${shortDirName(settings.outputDir)}</span>
-              </button>
-            </div>
-          </div>
         </section>
 
         ${history.length > 0 && html`
@@ -946,30 +931,42 @@
         `}
 
         <footer class="footer-bar">
-          <div class="env-pill">
+          <div class="footer-left">
+            <button
+              type="button"
+              class="footer-dir"
+              title=${`${L.saveTo}: ${settings.outputDir || ''}`}
+              onClick=${chooseOutputDir}
+            >
+              <${Icon} name="folder" className="icon-sm" />
+              <span class="truncate">${shortDirName(settings.outputDir)}</span>
+            </button>
             ${deps && !missingAny && html`
-              <span class="status-dot ok" />
-              <span>yt-dlp ${deps.ytdlp.version || ''} · ffmpeg ${deps.ffmpeg.version || ''}</span>
-              ${deps.ytdlp.managed && html`
+              <span class="footer-sep" aria-hidden="true">·</span>
+              <div class="env-pill">
+                <span class="status-dot ok" />
+                <span>yt-dlp ${deps.ytdlp.version || ''} · ffmpeg ${deps.ffmpeg.version || ''}</span>
+                ${deps.ytdlp.managed && html`
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-ghost"
+                    disabled=${Boolean(setupTask)}
+                    onClick=${() => runSetup('yt-dlp')}
+                  >
+                    ${setupTask ? L.installing : L.updateYtdlp}
+                  </button>
+                `}
                 <button
                   type="button"
-                  class="btn btn-sm btn-ghost"
-                  disabled=${Boolean(setupTask)}
-                  onClick=${() => runSetup('yt-dlp')}
+                  class="icon-btn"
+                  title=${L.recheck}
+                  aria-label=${L.recheck}
+                  disabled=${checkingDeps || Boolean(setupTask)}
+                  onClick=${refreshDeps}
                 >
-                  ${setupTask ? L.installing : L.updateYtdlp}
+                  <${Icon} name="refresh" className=${`icon-sm ${checkingDeps ? 'spin' : ''}`} />
                 </button>
-              `}
-              <button
-                type="button"
-                class="icon-btn"
-                title=${L.recheck}
-                aria-label=${L.recheck}
-                disabled=${checkingDeps || Boolean(setupTask)}
-                onClick=${refreshDeps}
-              >
-                <${Icon} name="refresh" className=${`icon-sm ${checkingDeps ? 'spin' : ''}`} />
-              </button>
+              </div>
             `}
           </div>
           <span>${L.disclaimer}</span>
