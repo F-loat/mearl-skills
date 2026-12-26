@@ -9,6 +9,7 @@ import {
   buildOutputArgs,
   detectPlatform,
   formatNetscapeCookies,
+  formatYtdlpError,
   isCookieReadError,
   isTwitterUrl,
   parseProgressLine,
@@ -148,6 +149,22 @@ test('buildOutputArgs separates yt-dlp home and temp directories with a relative
     '-o',
     '%(title).120s [%(id)s].%(ext)s',
   ]);
+});
+
+test('formatYtdlpError strips GitHub issue boilerplate and guides login on HTML verification responses', () => {
+  const htmlErr =
+    "ERROR: The extracted extension ('html') is unusual and will be skipped for safety reasons. If you believe this is an error, please report this issue on https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using yt-dlp -U";
+  const formatted = formatYtdlpError(htmlErr);
+  assert.match(formatted, /需要登录态/);
+  assert.match(formatted, /登录该网站/);
+  assert.doesNotMatch(formatted, /github\.com\/yt-dlp/);
+
+  const formattedPerm = formatYtdlpError(htmlErr, { permissionMissing: true });
+  assert.match(formattedPerm, /读取浏览器完整 Cookie/);
+
+  const genericErr =
+    'ERROR: [generic] Unable to extract video; please report this issue on https://github.com/yt-dlp/yt-dlp/issues?q= . Confirm you are on the latest version using yt-dlp -U';
+  assert.equal(formatYtdlpError(genericErr), '[generic] Unable to extract video');
 });
 
 test('store persists settings and download history in isolated data dir', () => {

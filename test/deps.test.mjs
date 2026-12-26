@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { binaryName, ytdlpReleaseAsset } from '../skills/video-downloader/scripts/deps.mjs';
+import { binaryName, buildVenvPipArgs, ytdlpReleaseAsset } from '../skills/video-downloader/scripts/deps.mjs';
 
 test('ytdlpReleaseAsset selects official release binaries per platform and arch', () => {
   assert.equal(ytdlpReleaseAsset('darwin', 'arm64'), 'yt-dlp_macos');
@@ -16,4 +16,19 @@ test('binaryName appends .exe only on Windows', () => {
   assert.equal(binaryName('yt-dlp', 'darwin'), 'yt-dlp');
   assert.equal(binaryName('ffmpeg', 'linux'), 'ffmpeg');
   assert.equal(binaryName('yt-dlp', 'win32'), 'yt-dlp.exe');
+});
+
+test('buildVenvPipArgs installs only pure-Python packages on macOS to avoid Gatekeeper .so alerts', () => {
+  const macArgs = buildVenvPipArgs('darwin');
+  assert.ok(macArgs.includes('--no-deps'));
+  assert.ok(macArgs.includes('yt-dlp'));
+  assert.ok(macArgs.includes('certifi'));
+  assert.ok(macArgs.includes('yt-dlp-ejs'));
+  assert.ok(!macArgs.includes('yt-dlp[default]'));
+  assert.ok(!macArgs.includes('pycryptodomex'));
+
+  const linuxArgs = buildVenvPipArgs('linux');
+  assert.ok(!linuxArgs.includes('--no-deps'));
+  assert.ok(linuxArgs.includes('yt-dlp[default]'));
+  assert.ok(linuxArgs.includes('pycryptodomex'));
 });

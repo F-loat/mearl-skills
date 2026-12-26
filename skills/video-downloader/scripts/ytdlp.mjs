@@ -279,20 +279,30 @@ function commonArgs({ browser, ffmpegPath, extraArgs = [] }) {
   return args;
 }
 
-function formatYtdlpError(raw, { hasCookieBrowser = false, permissionMissing = false } = {}) {
+export function formatYtdlpError(raw, { hasCookieBrowser = false, permissionMissing = false } = {}) {
   const text = String(raw || '').trim();
   const errorLine =
     text
       .split(/\r?\n/)
       .reverse()
       .find(line => /ERROR:/i.test(line)) || text.split(/\r?\n/).at(-1) || 'yt-dlp failed';
-  const cleaned = errorLine.replace(/^ERROR:\s*/i, '').trim();
+  const cleaned = errorLine
+    .replace(/^ERROR:\s*/i, '')
+    .replace(/\s*(?:;\s*|If you believe this is an error,\s*)?please report this issue on https:\/\/github\.com\/yt-dlp\/yt-dlp\/issues[\s\S]*$/i, '')
+    .replace(/\s*Confirm you are on the latest version using yt-dlp -U\.?\s*$/i, '')
+    .trim();
+
+  if (!hasCookieBrowser && /extracted extension \('html'\) is unusual/i.test(cleaned)) {
+    return permissionMissing
+      ? '该视频需要登录态（网站返回了验证或登录页）。请先在浏览器中登录该网站，并点击顶部权限图标授权“读取浏览器完整 Cookie”后重试。'
+      : '该视频需要登录态（网站返回了验证或登录页）。请先在浏览器中登录该网站后重试。';
+  }
   if (!hasCookieBrowser && /(fresh cookies|cookies-from-browser|sign in|login required|http error 412|http error 403|age-restricted|nsfw|rate-limit)/i.test(cleaned)) {
     return permissionMissing
-      ? `${cleaned} — 该视频需要登录态，请点击顶部权限图标授权“读取浏览器完整 Cookie”，或在当前浏览器标签页打开该视频后重试。`
-      : `${cleaned} — 该视频需要登录态，请先在当前浏览器标签页打开该视频页面后重试。`;
+      ? `${cleaned} — 该视频需要登录态，请先在浏览器中登录该网站，并点击顶部权限图标授权“读取浏览器完整 Cookie”后重试。`
+      : `${cleaned} — 该视频需要登录态，请先在浏览器中登录该网站后重试。`;
   }
-  return cleaned;
+  return cleaned || 'yt-dlp failed';
 }
 
 export async function inspectVideo(rawUrl, options = {}) {

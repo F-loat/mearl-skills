@@ -223,6 +223,28 @@ async function downloadFile(url, destPath, onProgress, signal) {
   }
 }
 
+const MACOS_PURE_PYTHON_PACKAGES = [
+  'yt-dlp',
+  'certifi',
+  'mutagen',
+  'urllib3',
+  'yt-dlp-ejs',
+];
+
+/**
+ * Build pip install arguments for the managed venv.
+ * On macOS, install only pure-Python wheels (`--no-deps`) so pip never extracts compiled `.so`
+ * extensions (such as charset-normalizer's `cd.cpython-*.so`, brotli, or pycryptodomex) that
+ * trigger Gatekeeper malware dialogs when downloaded under Chrome's Native Host quarantine.
+ */
+export function buildVenvPipArgs(platform = process.platform) {
+  const base = ['install', '--upgrade', '--no-input', '--disable-pip-version-check'];
+  if (platform === 'darwin') {
+    return [...base, '--no-deps', ...MACOS_PURE_PYTHON_PACKAGES];
+  }
+  return [...base, 'yt-dlp[default]', 'pycryptodomex'];
+}
+
 async function installWithPythonVenv(python3Path, onProgress, signal) {
   const venvDir = join(pluginDataDir(), 'venv');
   const venvBin = join(venvDir, process.platform === 'win32' ? 'Scripts' : 'bin');
@@ -235,20 +257,12 @@ async function installWithPythonVenv(python3Path, onProgress, signal) {
     onProgress?.('Creating isolated Python environment...');
     await runCommandWithProgress(python3Path, ['-m', 'venv', venvDir], onProgress, signal);
   }
-  onProgress?.('Installing yt-dlp[default] and pycryptodomex via pip...');
-  await runCommandWithProgress(
-    venvPip,
-    [
-      'install',
-      '--upgrade',
-      '--no-input',
-      '--disable-pip-version-check',
-      'yt-dlp[default]',
-      'pycryptodomex',
-    ],
-    onProgress,
-    signal,
+  onProgress?.(
+    process.platform === 'darwin'
+      ? 'Installing pure-Python yt-dlp packages via pip...'
+      : 'Installing yt-dlp[default] and pycryptodomex via pip...',
   );
+  await runCommandWithProgress(venvPip, buildVenvPipArgs(), onProgress, signal);
   mkdirSync(binDir, { recursive: true });
   const quote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
   writeFileSync(wrapperPath, `#!/bin/sh\nexec ${quote(venvYtdlp)} "$@"\n`, 'utf8');
