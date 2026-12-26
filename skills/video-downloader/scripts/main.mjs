@@ -58,7 +58,6 @@ export default function register(app) {
       try {
         return await inspectVideo(input.url, {
           cookieBrowser: input.cookieBrowser,
-          detectedBrowser: input.detectedBrowser,
         });
       } catch (ytdlpError) {
         if (Number.isInteger(input?.tabId) && input.tabId > 0) {

@@ -8,7 +8,9 @@ import {
   buildFormatArgs,
   detectPlatform,
   isCookieReadError,
+  isTwitterUrl,
   parseProgressLine,
+  resolveCookieBrowser,
   summarizeQualities,
   validateVideoUrl,
 } from '../skills/video-downloader/scripts/ytdlp.mjs';
@@ -92,11 +94,27 @@ test('isCookieReadError recognizes browser cookie database access failures', () 
   assert.equal(isCookieReadError('ERROR: Video unavailable'), false);
 });
 
+test('resolveCookieBrowser defaults to no cookies and enables fallback for explicit browsers', () => {
+  assert.deepEqual(resolveCookieBrowser(undefined), { browser: '', allowFallback: false });
+  assert.deepEqual(resolveCookieBrowser('none'), { browser: '', allowFallback: false });
+  assert.deepEqual(resolveCookieBrowser('auto'), { browser: '', allowFallback: false });
+  assert.deepEqual(resolveCookieBrowser('firefox'), { browser: 'firefox', allowFallback: true });
+  assert.deepEqual(resolveCookieBrowser('Chrome'), { browser: 'chrome', allowFallback: true });
+});
+
+test('isTwitterUrl matches x.com and twitter.com hosts', () => {
+  assert.equal(isTwitterUrl('https://x.com/ClashbyClash/status/2136695158183952602'), true);
+  assert.equal(isTwitterUrl('https://mobile.twitter.com/user/status/123'), true);
+  assert.equal(isTwitterUrl('https://www.bilibili.com/video/BV1xx411c7mD'), false);
+});
+
 test('store persists settings and download history in isolated data dir', () => {
   const dir = mkdtempSync(join(tmpdir(), 'mearl-video-test-'));
   const prev = process.env.MEARL_VIDEO_DATA_DIR;
   process.env.MEARL_VIDEO_DATA_DIR = dir;
   try {
+    assert.equal(readState().settings.cookieBrowser, 'none');
+
     const saved = updateSettings({ cookieBrowser: 'Chrome', subtitles: true });
     assert.equal(saved.cookieBrowser, 'chrome');
     assert.equal(saved.subtitles, true);

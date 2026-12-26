@@ -39,7 +39,7 @@ function defaultState() {
   return {
     settings: {
       outputDir: defaultDownloadDir(),
-      cookieBrowser: 'auto',
+      cookieBrowser: 'none',
       subtitles: false,
     },
     history: [],
@@ -47,10 +47,10 @@ function defaultState() {
 }
 
 export function normalizeCookieBrowser(value) {
-  if (!value || typeof value !== 'string') return 'auto';
+  if (!value || typeof value !== 'string') return 'none';
   const lower = value.trim().toLowerCase();
-  if (lower === 'auto' || lower === 'none') return lower;
-  return ALLOWED_COOKIE_BROWSERS.includes(lower) ? lower : 'auto';
+  if (lower === 'auto' || lower === 'none') return 'none';
+  return ALLOWED_COOKIE_BROWSERS.includes(lower) ? lower : 'none';
 }
 
 export function readState() {

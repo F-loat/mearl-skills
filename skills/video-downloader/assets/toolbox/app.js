@@ -93,18 +93,6 @@
     },
   };
 
-  function detectCurrentBrowser() {
-    const ua = navigator.userAgent || '';
-    if (/\bEdg\//i.test(ua)) return 'edge';
-    if (/\bOPR\//i.test(ua)) return 'opera';
-    if (/\bVivaldi\//i.test(ua)) return 'vivaldi';
-    if (/\bFirefox\//i.test(ua)) return 'firefox';
-    if (/\bSafari\//i.test(ua) && !/\bChrome\//i.test(ua)) return 'safari';
-    return 'chrome';
-  }
-
-  const DETECTED_BROWSER = detectCurrentBrowser();
-
   const PLATFORMS = [
     { re: /(^|\.)bilibili\.com$|(^|\.)b23\.tv$/i, name: 'Bilibili' },
     { re: /(^|\.)douyin\.com$|(^|\.)iesdouyin\.com$/i, name: '抖音' },
@@ -222,7 +210,7 @@
     const [mode, setMode] = useState('video');
     const [videoQuality, setVideoQuality] = useState('best');
     const [downloadSubtitles, setDownloadSubtitles] = useState(false);
-    const [settings, setSettings] = useState({ outputDir: '', cookieBrowser: 'auto', subtitles: false });
+    const [settings, setSettings] = useState({ outputDir: '', cookieBrowser: 'none', subtitles: false });
     const [history, setHistory] = useState([]);
 
     const [downloadTask, setDownloadTask] = useState(null);
@@ -474,8 +462,6 @@
         const result = await window.mearl.invoke('info', {
           url: targetUrl,
           tabId,
-          cookieBrowser: settings.cookieBrowser || 'auto',
-          detectedBrowser: DETECTED_BROWSER,
         });
         if (!mountedRef.current || inspectSeqRef.current !== seq) return;
         setInfo(result);
@@ -511,8 +497,6 @@
             pageMedia: activeInfo?.pageMedia,
             quality: selectedQuality,
             outputDir: settings.outputDir,
-            cookieBrowser: settings.cookieBrowser || 'auto',
-            detectedBrowser: DETECTED_BROWSER,
             subtitles: Boolean(activeInfo?.hasSubtitles && downloadSubtitles),
           },
           executionTimeoutMs: 30 * 60 * 1000,

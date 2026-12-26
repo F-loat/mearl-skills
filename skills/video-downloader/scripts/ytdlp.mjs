@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { buildAugmentedPath, findWorkingExecutable } from './deps.mjs';
-import { appendHistory, ALLOWED_COOKIE_BROWSERS, normalizeCookieBrowser, readState } from './store.mjs';
+import { appendHistory, normalizeCookieBrowser, readState } from './store.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -141,17 +141,18 @@ export function buildFormatArgs(quality = 'best', hasFfmpeg = true) {
     : ['-f', 'best'];
 }
 
-function resolveCookieBrowser(cookieBrowser, detectedBrowser) {
+export function isTwitterUrl(url) {
+  try {
+    return /(^|\.)x\.com$|(^|\.)twitter\.com$/i.test(new URL(url).hostname);
+  } catch {
+    return false;
+  }
+}
+
+export function resolveCookieBrowser(cookieBrowser) {
   const normalized = normalizeCookieBrowser(cookieBrowser);
   if (normalized === 'none') return { browser: '', allowFallback: false };
-  if (normalized === 'auto') {
-    const detected =
-      typeof detectedBrowser === 'string' && ALLOWED_COOKIE_BROWSERS.includes(detectedBrowser.toLowerCase())
-        ? detectedBrowser.toLowerCase()
-        : 'chrome';
-    return { browser: detected, allowFallback: true };
-  }
-  return { browser: normalized, allowFallback: false };
+  return { browser: normalized, allowFallback: true };
 }
 
 export function isCookieReadError(text) {
@@ -160,10 +161,11 @@ export function isCookieReadError(text) {
   );
 }
 
-function commonArgs({ browser, ffmpegPath }) {
+function commonArgs({ browser, ffmpegPath, extraArgs = [] }) {
   const args = ['--no-playlist', '--no-warnings'];
   if (browser) args.push('--cookies-from-browser', browser);
   if (ffmpegPath) args.push('--ffmpeg-location', dirname(ffmpegPath));
+  if (extraArgs.length > 0) args.push(...extraArgs);
   return args;
 }
 
@@ -175,8 +177,8 @@ function formatYtdlpError(raw, { hasCookieBrowser = false } = {}) {
       .reverse()
       .find(line => /ERROR:/i.test(line)) || text.split(/\r?\n/).at(-1) || 'yt-dlp failed';
   const cleaned = errorLine.replace(/^ERROR:\s*/i, '').trim();
-  if (!hasCookieBrowser && /(fresh cookies|cookies-from-browser|sign in|login required|http error 412)/i.test(cleaned)) {
-    return `${cleaned} — 该站点需要浏览器登录态，请先在当前浏览器中打开并登录该站点后重试。`;
+  if (!hasCookieBrowser && /(fresh cookies|cookies-from-browser|sign in|login required|http error 412|http error 403|age-restricted|nsfw|rate-limit)/i.test(cleaned)) {
+    return `${cleaned} — 该视频需要登录态，请先在当前浏览器标签页打开该视频页面后重试。`;
   }
   return cleaned;
 }
@@ -186,13 +188,10 @@ export async function inspectVideo(rawUrl, options = {}) {
   const { path: ytdlpPath } = await findWorkingExecutable('yt-dlp', ['--version']);
   if (!ytdlpPath) throw new Error('yt-dlp is not installed. Run setup first.');
   const { path: ffmpegPath } = await findWorkingExecutable('ffmpeg', ['-version']);
-  const state = readState();
-  const rawCookie =
-    options.cookieBrowser !== undefined ? options.cookieBrowser : state.settings.cookieBrowser;
-  const { browser, allowFallback } = resolveCookieBrowser(rawCookie, options.detectedBrowser);
+  const { browser, allowFallback } = resolveCookieBrowser(options.cookieBrowser);
 
-  const runInspect = async activeBrowser => {
-    const args = [...commonArgs({ browser: activeBrowser, ffmpegPath }), '--dump-single-json', '--', url];
+  const runInspect = async (activeBrowser, extraArgs = []) => {
+    const args = [...commonArgs({ browser: activeBrowser, ffmpegPath, extraArgs }), '--dump-single-json', '--', url];
     const result = await execFileAsync(ytdlpPath, args, {
       timeout: 45_000,
       maxBuffer: 16 * 1024 * 1024,
@@ -202,18 +201,29 @@ export async function inspectVideo(rawUrl, options = {}) {
   };
 
   let stdout;
+  let activeBrowser = browser;
   try {
-    stdout = await runInspect(browser);
+    stdout = await runInspect(activeBrowser);
   } catch (error) {
+    let lastError = error;
     const stderr = error?.stderr || error?.message || '';
-    if (browser && allowFallback && isCookieReadError(stderr)) {
+    if (activeBrowser && allowFallback && isCookieReadError(stderr)) {
+      activeBrowser = '';
       try {
         stdout = await runInspect('');
       } catch (retryError) {
-        throw new Error(formatYtdlpError(retryError?.stderr || retryError?.message, { hasCookieBrowser: false }));
+        lastError = retryError;
       }
-    } else {
-      throw new Error(formatYtdlpError(stderr, { hasCookieBrowser: Boolean(browser) }));
+    }
+    if (stdout === undefined && !activeBrowser && isTwitterUrl(url)) {
+      try {
+        stdout = await runInspect('', ['--extractor-args', 'twitter:api=syndication']);
+      } catch (syndicationError) {
+        lastError = syndicationError;
+      }
+    }
+    if (stdout === undefined) {
+      throw new Error(formatYtdlpError(lastError?.stderr || lastError?.message, { hasCookieBrowser: Boolean(activeBrowser) }));
     }
   }
 
@@ -255,15 +265,13 @@ export async function downloadVideo(input, onProgress, signal) {
   mkdirSync(outputDir, { recursive: true });
 
   const quality = typeof input?.quality === 'string' ? input.quality : 'best';
-  const rawCookie =
-    input?.cookieBrowser !== undefined ? input.cookieBrowser : state.settings.cookieBrowser;
-  const { browser, allowFallback } = resolveCookieBrowser(rawCookie, input?.detectedBrowser);
+  const { browser, allowFallback } = resolveCookieBrowser(input?.cookieBrowser);
   const subtitles = Boolean(input?.subtitles);
 
   const marker = '__MEARL_FILEPATH__:';
-  const runDownload = activeBrowser => {
+  const runDownload = (activeBrowser, extraArgs = []) => {
     const args = [
-      ...commonArgs({ browser: activeBrowser, ffmpegPath }),
+      ...commonArgs({ browser: activeBrowser, ffmpegPath, extraArgs }),
       ...buildFormatArgs(quality, Boolean(ffmpegPath)),
       '--newline',
       '--progress',
@@ -345,20 +353,38 @@ export async function downloadVideo(input, onProgress, signal) {
   onProgress?.('Starting download...');
 
   let filePath = '';
+  let downloaded = false;
+  let activeBrowser = browser;
   try {
-    ({ filePath } = await runDownload(browser));
+    ({ filePath } = await runDownload(activeBrowser));
+    downloaded = true;
   } catch (error) {
     if (signal?.aborted) throw error;
+    let lastError = error;
     const stderr = error?.stderr || error?.message || '';
-    if (browser && allowFallback && isCookieReadError(stderr)) {
+    if (activeBrowser && allowFallback && isCookieReadError(stderr)) {
+      activeBrowser = '';
       onProgress?.('Retrying without browser cookies...');
       try {
         ({ filePath } = await runDownload(''));
+        downloaded = true;
       } catch (retryError) {
-        throw new Error(formatYtdlpError(retryError?.stderr || retryError?.message, { hasCookieBrowser: false }));
+        if (signal?.aborted) throw retryError;
+        lastError = retryError;
       }
-    } else {
-      throw new Error(formatYtdlpError(stderr, { hasCookieBrowser: Boolean(browser) }));
+    }
+    if (!downloaded && !activeBrowser && isTwitterUrl(url)) {
+      onProgress?.('Retrying via X syndication API...');
+      try {
+        ({ filePath } = await runDownload('', ['--extractor-args', 'twitter:api=syndication']));
+        downloaded = true;
+      } catch (syndicationError) {
+        if (signal?.aborted) throw syndicationError;
+        lastError = syndicationError;
+      }
+    }
+    if (!downloaded) {
+      throw new Error(formatYtdlpError(lastError?.stderr || lastError?.message, { hasCookieBrowser: Boolean(activeBrowser) }));
     }
   }
 
