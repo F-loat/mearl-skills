@@ -3,9 +3,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { appendHistory, readState, removeHistory, updateSettings } from '../skills/video-downloader/scripts/store.mjs';
+import { appendHistory, downloadTempRoot, readState, removeHistory, updateSettings } from '../skills/video-downloader/scripts/store.mjs';
 import {
   buildFormatArgs,
+  buildOutputArgs,
   detectPlatform,
   formatNetscapeCookies,
   isCookieReadError,
@@ -138,11 +139,23 @@ test('resolveCookieDomains and formatNetscapeCookies produce yt-dlp compatible c
   assert.match(txt, /\nx\.com\tFALSE\t\/\tTRUE\t0\tct0\ttok\n/);
 });
 
+test('buildOutputArgs separates yt-dlp home and temp directories with a relative template', () => {
+  assert.deepEqual(buildOutputArgs('/Users/demo/Downloads', '/Users/demo/.mearl/plugins/video/tmp/dl-1'), [
+    '-P',
+    'home:/Users/demo/Downloads',
+    '-P',
+    'temp:/Users/demo/.mearl/plugins/video/tmp/dl-1',
+    '-o',
+    '%(title).120s [%(id)s].%(ext)s',
+  ]);
+});
+
 test('store persists settings and download history in isolated data dir', () => {
   const dir = mkdtempSync(join(tmpdir(), 'mearl-video-test-'));
   const prev = process.env.MEARL_VIDEO_DATA_DIR;
   process.env.MEARL_VIDEO_DATA_DIR = dir;
   try {
+    assert.equal(downloadTempRoot(), join(dir, 'tmp'));
     assert.equal(readState().settings.cookieBrowser, 'none');
 
     const saved = updateSettings({ cookieBrowser: 'Chrome', subtitles: true });

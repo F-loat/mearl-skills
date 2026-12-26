@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } f
 import { basename, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { buildAugmentedPath, findWorkingExecutable } from './deps.mjs';
-import { appendHistory, normalizeCookieBrowser, pluginDataDir, readState } from './store.mjs';
+import { appendHistory, downloadTempRoot, normalizeCookieBrowser, pluginDataDir, readState } from './store.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -401,6 +401,9 @@ export async function downloadVideo(input, onProgress, signal) {
   const subtitles = Boolean(input?.subtitles);
 
   const marker = '__MEARL_FILEPATH__:';
+  const tempDir = join(downloadTempRoot(), `dl-${process.pid}-${Date.now()}-${randomUUID().slice(0, 8)}`);
+  mkdirSync(tempDir, { recursive: true });
+
   const runDownload = (activeBrowser, extraArgs = []) => {
     const args = [
       ...commonArgs({ browser: activeBrowser, ffmpegPath, extraArgs }),
@@ -408,8 +411,7 @@ export async function downloadVideo(input, onProgress, signal) {
       '--newline',
       '--progress',
       '--no-overwrites',
-      '-o',
-      joinOutputTemplate(outputDir),
+      ...buildOutputArgs(outputDir, tempDir),
       '--print',
       `after_move:${marker}%(filepath)s`,
     ];
@@ -489,59 +491,67 @@ export async function downloadVideo(input, onProgress, signal) {
   let activeBrowser = browser;
   let permissionMissing = false;
   let lastError;
-  if (!activeBrowser && input?.readCookies) {
-    try {
-      const cookieAttempt = await withHostCookieFile(input.readCookies, url, cookieFile =>
-        runDownload('', ['--cookies', cookieFile]),
-      );
-      permissionMissing = cookieAttempt.permissionMissing;
-      if (cookieAttempt.used) {
-        ({ filePath } = cookieAttempt.value);
+  try {
+    if (!activeBrowser && input?.readCookies) {
+      try {
+        const cookieAttempt = await withHostCookieFile(input.readCookies, url, cookieFile =>
+          runDownload('', ['--cookies', cookieFile]),
+        );
+        permissionMissing = cookieAttempt.permissionMissing;
+        if (cookieAttempt.used) {
+          ({ filePath } = cookieAttempt.value);
+          downloaded = true;
+        }
+      } catch (cookieError) {
+        if (signal?.aborted) throw cookieError;
+        lastError = cookieError;
+      }
+    }
+    if (!downloaded) {
+      try {
+        ({ filePath } = await runDownload(activeBrowser));
         downloaded = true;
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        lastError = error;
+        const stderr = error?.stderr || error?.message || '';
+        if (activeBrowser && allowFallback && isCookieReadError(stderr)) {
+          activeBrowser = '';
+          onProgress?.('Retrying without browser cookies...');
+          try {
+            ({ filePath } = await runDownload(''));
+            downloaded = true;
+          } catch (retryError) {
+            if (signal?.aborted) throw retryError;
+            lastError = retryError;
+          }
+        }
+        if (!downloaded && !activeBrowser && isTwitterUrl(url)) {
+          onProgress?.('Retrying via X syndication API...');
+          try {
+            ({ filePath } = await runDownload('', ['--extractor-args', 'twitter:api=syndication']));
+            downloaded = true;
+          } catch (syndicationError) {
+            if (signal?.aborted) throw syndicationError;
+            lastError = syndicationError;
+          }
+        }
       }
-    } catch (cookieError) {
-      if (signal?.aborted) throw cookieError;
-      lastError = cookieError;
     }
-  }
-  if (!downloaded) {
+    if (!downloaded) {
+      throw new Error(
+        formatYtdlpError(lastError?.stderr || lastError?.message, {
+          hasCookieBrowser: Boolean(activeBrowser),
+          permissionMissing,
+        }),
+      );
+    }
+  } finally {
     try {
-      ({ filePath } = await runDownload(activeBrowser));
-      downloaded = true;
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      lastError = error;
-      const stderr = error?.stderr || error?.message || '';
-      if (activeBrowser && allowFallback && isCookieReadError(stderr)) {
-        activeBrowser = '';
-        onProgress?.('Retrying without browser cookies...');
-        try {
-          ({ filePath } = await runDownload(''));
-          downloaded = true;
-        } catch (retryError) {
-          if (signal?.aborted) throw retryError;
-          lastError = retryError;
-        }
-      }
-      if (!downloaded && !activeBrowser && isTwitterUrl(url)) {
-        onProgress?.('Retrying via X syndication API...');
-        try {
-          ({ filePath } = await runDownload('', ['--extractor-args', 'twitter:api=syndication']));
-          downloaded = true;
-        } catch (syndicationError) {
-          if (signal?.aborted) throw syndicationError;
-          lastError = syndicationError;
-        }
-      }
+      rmSync(tempDir, { recursive: true, force: true });
+    } catch {
+      // Ignore temp directory cleanup errors.
     }
-  }
-  if (!downloaded) {
-    throw new Error(
-      formatYtdlpError(lastError?.stderr || lastError?.message, {
-        hasCookieBrowser: Boolean(activeBrowser),
-        permissionMissing,
-      }),
-    );
   }
 
   let sizeBytes;
@@ -569,9 +579,15 @@ export async function downloadVideo(input, onProgress, signal) {
   return record;
 }
 
-function joinOutputTemplate(outputDir) {
-  const escaped = outputDir.replace(/[\\/]+$/, '').replaceAll('%', '%%');
-  return `${escaped}/%(title).120s [%(id)s].%(ext)s`;
+export function buildOutputArgs(outputDir, tempDir) {
+  return [
+    '-P',
+    `home:${outputDir}`,
+    '-P',
+    `temp:${tempDir}`,
+    '-o',
+    '%(title).120s [%(id)s].%(ext)s',
+  ];
 }
 
 export async function revealFile(filePath) {

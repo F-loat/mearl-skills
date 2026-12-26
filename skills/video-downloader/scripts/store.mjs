@@ -26,6 +26,10 @@ export function managedBinDir() {
   return join(pluginDataDir(), 'bin');
 }
 
+export function downloadTempRoot() {
+  return join(pluginDataDir(), 'tmp');
+}
+
 export function defaultDownloadDir() {
   const downloads = join(homedir(), 'Downloads');
   return existsSync(downloads) ? downloads : homedir();

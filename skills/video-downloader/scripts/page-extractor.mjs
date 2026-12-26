@@ -1,10 +1,10 @@
 import { spawn } from 'node:child_process';
-import { createWriteStream, existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, createWriteStream, existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { buildAugmentedPath, findWorkingExecutable } from './deps.mjs';
-import { appendHistory, readState } from './store.mjs';
+import { appendHistory, downloadTempRoot, readState } from './store.mjs';
 import { detectPlatform, validateVideoUrl } from './ytdlp.mjs';
 
 const STATIC_ASSET_RE = /\.(js|mjs|css|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|otf|json|vtt|srt)(\?|$)/i;
@@ -437,6 +437,16 @@ function runFfmpeg(ffmpegPath, args, signal) {
   });
 }
 
+function moveFileSync(src, dest) {
+  try {
+    renameSync(src, dest);
+  } catch (err) {
+    if (err?.code !== 'EXDEV') throw err;
+    copyFileSync(src, dest);
+    rmSync(src, { force: true });
+  }
+}
+
 export async function downloadPageMedia(input, pageInfo, onProgress, signal) {
   const media = pageInfo?.pageMedia;
   if (!media?.videoUrl) throw new Error('No downloadable media stream found on active page.');
@@ -458,16 +468,16 @@ export async function downloadPageMedia(input, pageInfo, onProgress, signal) {
   const title = (typeof input?.title === 'string' && input.title.trim()) || pageInfo.title || 'video';
   const safeBase = sanitizeFilename(title);
   const token = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const tempDir = join(downloadTempRoot(), `page-${token}`);
+  mkdirSync(tempDir, { recursive: true });
 
-  const tempFiles = [];
   let finalPath = '';
 
   try {
     if (media.streamType === 'hls') {
       if (!ffmpegPath) throw new Error('ffmpeg is required to download HLS (.m3u8) streams.');
       const ext = audioOnly ? 'mp3' : 'mp4';
-      const tmpOut = join(outputDir, `.mearl-tmp-${token}.${ext}`);
-      tempFiles.push(tmpOut);
+      const tmpOut = join(tempDir, `output.${ext}`);
       onProgress?.('Downloading HLS stream via ffmpeg...');
       const args = [
         '-y',
@@ -482,30 +492,27 @@ export async function downloadPageMedia(input, pageInfo, onProgress, signal) {
       ];
       await runFfmpeg(ffmpegPath, args, signal);
       finalPath = uniqueOutputPath(outputDir, safeBase, ext);
-      renameSync(tmpOut, finalPath);
+      moveFileSync(tmpOut, finalPath);
     } else if (audioOnly) {
       const sourceUrl = safeAudioUrl || safeVideoUrl;
-      const tmpIn = join(outputDir, `.mearl-tmp-a-${token}.media`);
-      tempFiles.push(tmpIn);
+      const tmpIn = join(tempDir, 'audio.media');
       onProgress?.('Downloading audio stream...');
       await fetchStreamToFile(sourceUrl, tmpIn, safeReferer, onProgress, 'Downloading audio', signal);
       if (ffmpegPath) {
-        const tmpOut = join(outputDir, `.mearl-tmp-out-${token}.mp3`);
-        tempFiles.push(tmpOut);
+        const tmpOut = join(tempDir, 'output.mp3');
         onProgress?.('Converting to MP3...');
         await runFfmpeg(ffmpegPath, ['-y', '-i', tmpIn, '-vn', '-c:a', 'libmp3lame', '-q:a', '2', tmpOut], signal);
         finalPath = uniqueOutputPath(outputDir, safeBase, 'mp3');
-        renameSync(tmpOut, finalPath);
+        moveFileSync(tmpOut, finalPath);
       } else {
         finalPath = uniqueOutputPath(outputDir, safeBase, safeAudioUrl ? 'm4a' : 'mp4');
-        renameSync(tmpIn, finalPath);
+        moveFileSync(tmpIn, finalPath);
       }
     } else if (media.streamType === 'dash' && safeAudioUrl) {
       if (!ffmpegPath) throw new Error('ffmpeg is required to merge video and audio streams.');
-      const tmpVideo = join(outputDir, `.mearl-tmp-v-${token}.mp4`);
-      const tmpAudio = join(outputDir, `.mearl-tmp-a-${token}.m4a`);
-      const tmpOut = join(outputDir, `.mearl-tmp-out-${token}.mp4`);
-      tempFiles.push(tmpVideo, tmpAudio, tmpOut);
+      const tmpVideo = join(tempDir, 'video.mp4');
+      const tmpAudio = join(tempDir, 'audio.m4a');
+      const tmpOut = join(tempDir, 'output.mp4');
       onProgress?.('Downloading video stream...');
       await fetchStreamToFile(safeVideoUrl, tmpVideo, safeReferer, onProgress, 'Downloading video', signal);
       onProgress?.('Downloading audio stream...');
@@ -517,22 +524,19 @@ export async function downloadPageMedia(input, pageInfo, onProgress, signal) {
         signal,
       );
       finalPath = uniqueOutputPath(outputDir, safeBase, 'mp4');
-      renameSync(tmpOut, finalPath);
+      moveFileSync(tmpOut, finalPath);
     } else {
-      const tmpOut = join(outputDir, `.mearl-tmp-out-${token}.mp4`);
-      tempFiles.push(tmpOut);
+      const tmpOut = join(tempDir, 'output.mp4');
       onProgress?.('Downloading video...');
       await fetchStreamToFile(safeVideoUrl, tmpOut, safeReferer, onProgress, 'Downloading', signal);
       finalPath = uniqueOutputPath(outputDir, safeBase, 'mp4');
-      renameSync(tmpOut, finalPath);
+      moveFileSync(tmpOut, finalPath);
     }
   } finally {
-    for (const file of tempFiles) {
-      try {
-        if (existsSync(file)) rmSync(file, { force: true });
-      } catch {
-        // Ignore temp file cleanup errors.
-      }
+    try {
+      rmSync(tempDir, { recursive: true, force: true });
+    } catch {
+      // Ignore temp directory cleanup errors.
     }
   }
 
