@@ -101,7 +101,19 @@ export default function register(app) {
           if (Number.isInteger(input?.tabId) && input.tabId > 0) {
             const refreshed = await extractFromActivePage(app.invoke, input.tabId, input.url).catch(() => null);
             if (refreshed) {
-              return downloadPageMedia(input, refreshed, progress, context?.signal);
+              const targetItem =
+                Number.isInteger(input?.itemIndex) && Array.isArray(refreshed.items)
+                  ? refreshed.items[input.itemIndex]
+                  : null;
+              const resolvedInfo = targetItem
+                ? {
+                    ...refreshed,
+                    title: targetItem.title || refreshed.title,
+                    qualities: targetItem.qualities || refreshed.qualities,
+                    pageMedia: targetItem.pageMedia,
+                  }
+                : refreshed;
+              return downloadPageMedia(input, resolvedInfo, progress, context?.signal);
             }
           }
           throw cachedError;

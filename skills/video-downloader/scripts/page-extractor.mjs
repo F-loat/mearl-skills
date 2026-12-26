@@ -74,14 +74,46 @@ export function selectPageAdapter(pageUrl) {
 }
 
 const PAGE_PROBE_EXPRESSION = `(() => {
-  const videos = [...document.querySelectorAll('video')].map(v => {
+  const cleanLabel = raw => {
+    const text = String(raw || '').replace(/\\s+/g, ' ').trim();
+    if (!text || text.length > 80) return '';
+    if (/^\\d{1,2}:\\d{2}(?:\\s*\\/\\s*\\d{1,2}:\\d{2})?$/.test(text)) return '';
+    return text;
+  };
+  const findVideoLabel = v => {
+    const direct = cleanLabel(
+      v.getAttribute('title') ||
+      v.getAttribute('aria-label') ||
+      v.closest('figure')?.querySelector('figcaption')?.innerText ||
+      '',
+    );
+    if (direct) return direct;
+    let el = v;
+    for (let depth = 0; depth < 10 && el; depth += 1) {
+      let sib = el.previousElementSibling;
+      let steps = 0;
+      while (sib && steps < 3) {
+        if (!sib.querySelector?.('video')) {
+          const text = cleanLabel(sib.innerText || sib.textContent || '');
+          if (text) return text;
+        }
+        sib = sib.previousElementSibling;
+        steps += 1;
+      }
+      el = el.parentElement;
+    }
+    return '';
+  };
+  const rawVideos = [...document.querySelectorAll('video')].slice(0, 20).map((v, index) => {
     const r = v.getBoundingClientRect();
     const visibleW = Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0));
     const visibleH = Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0));
     const sources = [...v.querySelectorAll('source')].map(s => s.src).filter(Boolean);
     return {
+      index,
       src: v.currentSrc || v.src || '',
       sources,
+      label: findVideoLabel(v),
       paused: Boolean(v.paused),
       duration: Number.isFinite(v.duration) ? v.duration : 0,
       width: v.videoWidth || 0,
@@ -89,7 +121,7 @@ const PAGE_PROBE_EXPRESSION = `(() => {
       area: visibleW * visibleH,
     };
   });
-  videos.sort((a, b) => {
+  const ranked = [...rawVideos].sort((a, b) => {
     if (a.paused !== b.paused) return a.paused ? 1 : -1;
     return b.area - a.area;
   });
@@ -101,42 +133,65 @@ const PAGE_PROBE_EXPRESSION = `(() => {
   const author = document.querySelector('meta[name="author"]')?.getAttribute('content') || '';
   return {
     pageUrl: location.href,
-    title: ogTitle || document.title || '',
+    title: document.title || ogTitle || '',
     author,
-    primaryVideo: videos[0] || null,
-    videos: videos.slice(0, 5),
+    primaryVideo: ranked[0] || null,
+    videos: rawVideos,
     resources,
   };
 })()`;
 
+function formatHeightQualities(height) {
+  const h = Number(height) || 0;
+  if (h < 144) return [];
+  return [
+    {
+      id: `${h}p`,
+      height: h,
+      label: h >= 2160 ? `${h}p (4K)` : h >= 1440 ? `${h}p (2K)` : `${h}p`,
+    },
+  ];
+}
+
 /**
- * Select the best downloadable stream(s) from DOM video sources and Performance resources.
+ * Extract all deduplicated downloadable media streams from DOM video elements
+ * or Performance resources, preserving page order when multiple videos exist.
  */
-export function selectMediaFromProbe(probe, fallbackUrl) {
+export function selectMediaListFromProbe(probe, fallbackUrl) {
   const pageUrl = probe?.pageUrl || fallbackUrl;
   const adapter = selectPageAdapter(pageUrl);
+  const platform = adapter.platform || detectPlatform(pageUrl);
   const primary = probe?.primaryVideo || null;
 
-  // 1. Check direct non-blob <video> or <source> URLs first.
-  const domCandidates = [];
+  // 1. Collect direct non-blob <video> or <source> URLs in DOM order.
+  const seenDom = new Set();
+  const domItems = [];
   for (const video of probe?.videos || []) {
-    for (const candidate of [video.src, ...(video.sources || [])]) {
-      if (typeof candidate === 'string' && /^https?:\/\//i.test(candidate)) {
-        domCandidates.push(candidate);
-      }
-    }
-  }
-  if (domCandidates.length > 0) {
-    const url = adapter.normalizeMediaUrl(domCandidates[0]);
+    const rawCandidate = [video.src, ...(video.sources || [])].find(
+      candidate => typeof candidate === 'string' && /^https?:\/\//i.test(candidate),
+    );
+    if (!rawCandidate) continue;
+    const url = adapter.normalizeMediaUrl(rawCandidate);
+    if (seenDom.has(url)) continue;
+    seenDom.add(url);
     const kind = adapter.classifyStream(url);
-    return {
+    const isPrimary =
+      primary !== null &&
+      ((Number.isInteger(primary.index) && primary.index === video.index) ||
+        (primary.src && adapter.normalizeMediaUrl(primary.src) === url));
+    domItems.push({
       adapterId: adapter.id,
-      platform: adapter.platform || detectPlatform(pageUrl),
+      platform,
       streamType: kind === 'hls' ? 'hls' : 'single',
       videoUrl: url,
       audioUrl: undefined,
-    };
+      label: typeof video.label === 'string' ? video.label.trim() : '',
+      duration: Number.isFinite(video.duration) && video.duration > 0 ? video.duration : undefined,
+      height: Number(video.height) || 0,
+      isPrimary,
+    });
   }
+  if (domItems.length > 0) return domItems;
 
   // 2. Inspect Performance resources in reverse chronological order (newest active playback first).
   const seen = new Set();
@@ -156,44 +211,74 @@ export function selectMediaFromProbe(probe, fallbackUrl) {
     });
   }
 
-  if (candidates.length === 0) return null;
+  if (candidates.length === 0) return [];
 
-  // Prefer HLS manifest if present.
-  const hls = candidates.find(item => item.kind === 'hls');
-  if (hls) {
-    return {
+  const resourceItems = [];
+  const hlsList = candidates.filter(item => item.kind === 'hls');
+  if (hlsList.length > 0) {
+    for (const hls of hlsList) {
+      resourceItems.push({
+        adapterId: adapter.id,
+        platform,
+        streamType: 'hls',
+        videoUrl: hls.url,
+        audioUrl: undefined,
+        label: '',
+        duration: primary?.duration > 0 ? primary.duration : undefined,
+        height: Number(primary?.height) || 0,
+        isPrimary: resourceItems.length === 0,
+      });
+    }
+    return resourceItems;
+  }
+
+  const videoStreams = candidates.filter(item => item.kind === 'video');
+  if (videoStreams.length > 0) {
+    for (const videoStream of videoStreams) {
+      const pairedAudio =
+        (videoStream.pairKey
+          ? candidates.find(item => item.kind === 'audio' && item.pairKey === videoStream.pairKey)
+          : null) || candidates.find(item => item.kind === 'audio');
+      resourceItems.push({
+        adapterId: adapter.id,
+        platform,
+        streamType: pairedAudio ? 'dash' : 'single',
+        videoUrl: videoStream.url,
+        audioUrl: pairedAudio?.url,
+        label: '',
+        duration: primary?.duration > 0 ? primary.duration : undefined,
+        height: Number(primary?.height) || 0,
+        isPrimary: resourceItems.length === 0,
+      });
+    }
+    return resourceItems;
+  }
+
+  const combinedStreams = candidates.filter(item => item.kind === 'combined');
+  const fallbackStreams = combinedStreams.length > 0 ? combinedStreams : candidates;
+  for (const item of fallbackStreams) {
+    resourceItems.push({
       adapterId: adapter.id,
-      platform: adapter.platform || detectPlatform(pageUrl),
-      streamType: 'hls',
-      videoUrl: hls.url,
+      platform,
+      streamType: 'single',
+      videoUrl: item.url,
       audioUrl: undefined,
-    };
+      label: '',
+      duration: primary?.duration > 0 ? primary.duration : undefined,
+      height: Number(primary?.height) || 0,
+      isPrimary: resourceItems.length === 0,
+    });
   }
+  return resourceItems;
+}
 
-  // Match paired DASH video + audio streams (e.g. Douyin media-video-* + media-audio-*).
-  const latestVideo = candidates.find(item => item.kind === 'video');
-  if (latestVideo) {
-    const pairedAudio =
-      (latestVideo.pairKey
-        ? candidates.find(item => item.kind === 'audio' && item.pairKey === latestVideo.pairKey)
-        : null) || candidates.find(item => item.kind === 'audio');
-    return {
-      adapterId: adapter.id,
-      platform: adapter.platform || detectPlatform(pageUrl),
-      streamType: pairedAudio ? 'dash' : 'single',
-      videoUrl: latestVideo.url,
-      audioUrl: pairedAudio?.url,
-    };
-  }
-
-  const combined = candidates.find(item => item.kind === 'combined') || candidates[0];
-  return {
-    adapterId: adapter.id,
-    platform: adapter.platform || detectPlatform(pageUrl),
-    streamType: 'single',
-    videoUrl: combined.url,
-    audioUrl: undefined,
-  };
+/**
+ * Select the primary downloadable stream from DOM video sources and Performance resources.
+ */
+export function selectMediaFromProbe(probe, fallbackUrl) {
+  const list = selectMediaListFromProbe(probe, fallbackUrl);
+  if (list.length === 0) return null;
+  return list.find(item => item.isPrimary) || list[0];
 }
 
 function cleanPageTitle(rawTitle) {
@@ -223,41 +308,47 @@ export async function extractFromActivePage(invoke, tabId, rawUrl) {
     }
   }
 
-  const media = selectMediaFromProbe(probe, rawUrl);
-  if (!media) return null;
+  const mediaList = selectMediaListFromProbe(probe, rawUrl);
+  if (mediaList.length === 0) return null;
 
-  const primary = probe.primaryVideo;
-  const height = Number(primary?.height) || 0;
-  const qualities =
-    height >= 144
-      ? [
-          {
-            id: `${height}p`,
-            height,
-            label: height >= 2160 ? `${height}p (4K)` : height >= 1440 ? `${height}p (2K)` : `${height}p`,
-          },
-        ]
-      : [];
-
+  const baseTitle = cleanPageTitle(probe.title) || 'Untitled';
+  const pageUrl = probe.pageUrl || rawUrl;
+  const normalizedUrl = validateVideoUrl(rawUrl || pageUrl);
   const { path: ffmpegPath } = await findWorkingExecutable('ffmpeg', ['-version']);
 
-  return {
-    url: validateVideoUrl(rawUrl || probe.pageUrl),
-    id: `page-${Date.now().toString(36)}`,
-    title: cleanPageTitle(probe.title) || 'Untitled',
-    uploader: String(probe.author || ''),
-    platform: media.platform || detectPlatform(rawUrl || probe.pageUrl),
-    duration: primary?.duration > 0 ? primary.duration : undefined,
-    qualities,
-    hasSubtitles: false,
-    hasFfmpeg: Boolean(ffmpegPath),
-    sourceMode: 'page',
+  const items = mediaList.map((media, index) => ({
+    id: `page-${index + 1}`,
+    index,
+    title: media.label || (mediaList.length > 1 ? `${baseTitle} (${index + 1})` : baseTitle),
+    duration: media.duration,
+    qualities: formatHeightQualities(media.height),
     pageMedia: {
-      pageUrl: probe.pageUrl || rawUrl,
+      pageUrl,
       streamType: media.streamType,
       videoUrl: media.videoUrl,
       audioUrl: media.audioUrl,
     },
+  }));
+
+  const primaryIndex = Math.max(
+    0,
+    mediaList.findIndex(item => item.isPrimary),
+  );
+  const primaryItem = items[primaryIndex] || items[0];
+
+  return {
+    url: normalizedUrl,
+    id: `page-${Date.now().toString(36)}`,
+    title: items.length === 1 ? primaryItem.title : baseTitle,
+    uploader: String(probe.author || ''),
+    platform: mediaList[0].platform || detectPlatform(normalizedUrl),
+    duration: primaryItem.duration,
+    qualities: primaryItem.qualities,
+    hasSubtitles: false,
+    hasFfmpeg: Boolean(ffmpegPath),
+    sourceMode: 'page',
+    pageMedia: primaryItem.pageMedia,
+    ...(items.length > 1 ? { items, defaultItemIndex: primaryIndex } : {}),
   };
 }
 

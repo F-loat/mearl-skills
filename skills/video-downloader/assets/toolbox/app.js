@@ -5,7 +5,6 @@
   const COPY = {
     zh: {
       urlPlaceholder: '粘贴 Bilibili、抖音、Instagram、YouTube 等视频链接…',
-      currentTab: '填入当前标签页链接',
       paste: '从剪贴板粘贴',
       clear: '清空',
       parse: '解析',
@@ -43,15 +42,15 @@
       downloadCancelled: '已取消下载',
       setupDone: '依赖安装完成',
       setupCancelled: '已取消安装',
-      noActiveTab: '当前没有可读取的网页标签页',
       clipboardEmpty: '剪贴板中没有文本链接',
       hasSubtitles: '含字幕',
       pageSource: '当前页直取',
+      videosFound: '检测到 {count} 个视频',
+      downloadThis: '下载此视频',
       disclaimer: '仅限个人学习与合法授权内容备份',
     },
     en: {
       urlPlaceholder: 'Paste a Bilibili, Douyin, Instagram, YouTube video URL…',
-      currentTab: 'Use active tab URL',
       paste: 'Paste from clipboard',
       clear: 'Clear',
       parse: 'Inspect',
@@ -89,10 +88,11 @@
       downloadCancelled: 'Download cancelled',
       setupDone: 'Dependencies ready',
       setupCancelled: 'Installation cancelled',
-      noActiveTab: 'No active HTTP(S) tab found',
       clipboardEmpty: 'No URL text found in clipboard',
       hasSubtitles: 'Subtitles',
       pageSource: 'Page stream',
+      videosFound: '{count} videos found',
+      downloadThis: 'Download this video',
       disclaimer: 'Personal study & authorized backups only',
     },
   };
@@ -171,8 +171,6 @@
         return html`<svg ...${common}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/></svg>`;
       case 'search':
         return html`<svg ...${common}><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`;
-      case 'globe':
-        return html`<svg ...${common}><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></svg>`;
       case 'clipboard':
         return html`<svg ...${common}><rect width="8" height="4" x="8" y="2" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>`;
       case 'x':
@@ -225,6 +223,7 @@
 
     const [url, setUrl] = useState('');
     const [info, setInfo] = useState(null);
+    const [selectedItemIndex, setSelectedItemIndex] = useState(0);
     const [inspecting, setInspecting] = useState(false);
 
     const [mode, setMode] = useState('video');
@@ -367,7 +366,7 @@
         .invoke('host.tab.active', {})
         .then(tab => {
           if (!mountedRef.current || !tab?.url) return;
-          if (detectPlatform(tab.url)) {
+          if (/^https?:\/\//i.test(tab.url)) {
             setUrl(prev => prev || tab.url);
           }
         })
@@ -392,20 +391,6 @@
           .catch(() => {});
       }
     }, []);
-
-    const fillCurrentTab = async () => {
-      try {
-        const tab = await window.mearl.invoke('host.tab.active', {});
-        if (!tab?.url) {
-          void window.mearl.invoke('host.toast', { message: L.noActiveTab, type: 'info' });
-          return;
-        }
-        setUrl(tab.url);
-        setInfo(null);
-      } catch (err) {
-        notifyError(err);
-      }
-    };
 
     const pasteClipboard = async () => {
       try {
@@ -488,6 +473,7 @@
         });
         if (!mountedRef.current || inspectSeqRef.current !== seq) return;
         setInfo(result);
+        setSelectedItemIndex(Number.isInteger(result?.defaultItemIndex) ? result.defaultItemIndex : 0);
         setVideoQuality('best');
         setDownloadSubtitles(false);
       } catch (err) {
@@ -500,12 +486,20 @@
       }
     };
 
-    const handleDownload = async () => {
+    const handleDownload = async (overrideItem = null) => {
       const targetUrl = url.trim();
       if (!targetUrl || downloadTask) return;
       const selectedQuality = mode === 'audio' ? 'audio' : videoQuality;
       const activeInfo =
         info && (info.url === targetUrl || info.pageMedia?.pageUrl === targetUrl) ? info : null;
+      const chosenItem =
+        overrideItem ||
+        (Array.isArray(activeInfo?.items) && activeInfo.items.length > 1
+          ? activeInfo.items[selectedItemIndex] || activeInfo.items[0]
+          : null);
+      if (overrideItem && Number.isInteger(overrideItem.index)) {
+        setSelectedItemIndex(overrideItem.index);
+      }
       try {
         const tabId = await resolveMatchingTabId(targetUrl);
         const started = await window.mearl.invoke('host.task.start', {
@@ -513,10 +507,11 @@
           input: {
             url: targetUrl,
             tabId,
-            title: activeInfo?.title,
+            itemIndex: Number.isInteger(chosenItem?.index) ? chosenItem.index : undefined,
+            title: chosenItem?.title || activeInfo?.title,
             platform: activeInfo?.platform,
-            qualities: activeInfo?.qualities,
-            pageMedia: activeInfo?.pageMedia,
+            qualities: chosenItem?.qualities?.length ? chosenItem.qualities : activeInfo?.qualities,
+            pageMedia: chosenItem?.pageMedia || activeInfo?.pageMedia,
             quality: selectedQuality,
             outputDir: settings.outputDir,
             subtitles: Boolean(activeInfo?.hasSubtitles && downloadSubtitles),
@@ -577,8 +572,11 @@
       deps && ((!deps.ytdlp.installed && deps.ytdlp.canAutoInstall) || (!deps.ffmpeg.installed && deps.ffmpeg.canAutoInstall)),
     );
     const canDownload = Boolean(deps?.ytdlp?.installed && url.trim() && !downloadTask && !setupTask);
-    const qualityOptions = info?.qualities?.length
-      ? [{ id: 'best', label: L.bestQuality }, ...info.qualities.slice(0, 5)]
+    const hasMultipleItems = Array.isArray(info?.items) && info.items.length > 1;
+    const selectedItem = hasMultipleItems ? info.items[selectedItemIndex] || info.items[0] : null;
+    const activeQualities = selectedItem?.qualities?.length ? selectedItem.qualities : info?.qualities;
+    const qualityOptions = activeQualities?.length
+      ? [{ id: 'best', label: L.bestQuality }, ...activeQualities.slice(0, 5)]
       : [
           { id: 'best', label: L.bestQuality },
           { id: '1080p', label: '1080p' },
@@ -755,15 +753,6 @@
             </button>
             <button
               type="button"
-              class="icon-btn"
-              title=${L.currentTab}
-              aria-label=${L.currentTab}
-              onClick=${fillCurrentTab}
-            >
-              <${Icon} name="globe" className="icon-sm" />
-            </button>
-            <button
-              type="button"
               class="btn btn-sm"
               disabled=${!deps?.ytdlp?.installed || !url.trim() || inspecting || Boolean(downloadTask)}
               onClick=${handleInspect}
@@ -775,7 +764,7 @@
               type="button"
               class="btn btn-primary btn-sm"
               disabled=${!canDownload}
-              onClick=${handleDownload}
+              onClick=${() => handleDownload()}
             >
               <${Icon} name=${downloadTask ? 'loader' : 'download'} className=${`icon-sm ${downloadTask ? 'spin' : ''}`} />
               <span>${downloadTask ? L.downloading : L.download}</span>
@@ -825,29 +814,78 @@
             `}
           </div>
 
-          ${info && html`
-            <div class="preview-card">
-              <div class="preview-body">
-                <div class="preview-title truncate" title=${info.title}>${info.title}</div>
-                <div class="preview-meta">
-                  ${info.uploader && html`<span class="truncate">${info.uploader}</span>`}
-                  ${info.duration && html`<span class=${info.uploader ? 'meta-dot' : ''}>${formatDuration(info.duration)}</span>`}
-                  ${info.qualities?.[0] && html`<span class="meta-dot">${info.qualities[0].label}</span>`}
-                  ${info.sourceMode === 'page' && html`<span class="badge">${L.pageSource}</span>`}
+          ${info && (hasMultipleItems
+            ? html`
+                <div class="preview-card preview-multi">
+                  <div class="preview-multi-header">
+                    <span class="preview-multi-title">
+                      ${L.videosFound.replace('{count}', String(info.items.length))}
+                    </span>
+                    ${info.sourceMode === 'page' && html`<span class="badge">${L.pageSource}</span>`}
+                  </div>
+                  <ul class="video-item-list">
+                    ${info.items.map((item, idx) => {
+                      const active = idx === selectedItemIndex;
+                      const qualityLabel = item.qualities?.[0]?.label || '';
+                      const durationLabel = formatDuration(item.duration);
+                      return html`
+                        <li key=${item.id || idx} class=${`video-item-row ${active ? 'active' : ''}`}>
+                          <button
+                            type="button"
+                            class="video-item-main"
+                            aria-pressed=${active}
+                            onClick=${() => setSelectedItemIndex(idx)}
+                          >
+                            <span class="video-item-index">${idx + 1}</span>
+                            <div class="video-item-info">
+                              <span class="video-item-title truncate" title=${item.title}>${item.title}</span>
+                              ${(durationLabel || qualityLabel) && html`
+                                <div class="video-item-meta">
+                                  ${durationLabel && html`<span>${durationLabel}</span>`}
+                                  ${qualityLabel && html`<span class=${durationLabel ? 'meta-dot' : ''}>${qualityLabel}</span>`}
+                                </div>
+                              `}
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            class="icon-btn"
+                            title=${L.downloadThis}
+                            aria-label=${L.downloadThis}
+                            disabled=${!canDownload}
+                            onClick=${() => handleDownload(item)}
+                          >
+                            <${Icon} name="download" className="icon-sm" />
+                          </button>
+                        </li>
+                      `;
+                    })}
+                  </ul>
                 </div>
-              </div>
-              ${info.hasSubtitles && html`
-                <label class="pref-check">
-                  <input
-                    type="checkbox"
-                    checked=${downloadSubtitles}
-                    onChange=${e => setDownloadSubtitles(e.target.checked)}
-                  />
-                  <span>${L.subtitles}</span>
-                </label>
-              `}
-            </div>
-          `}
+              `
+            : html`
+                <div class="preview-card">
+                  <div class="preview-body">
+                    <div class="preview-title truncate" title=${info.title}>${info.title}</div>
+                    <div class="preview-meta">
+                      ${info.uploader && html`<span class="truncate">${info.uploader}</span>`}
+                      ${info.duration && html`<span class=${info.uploader ? 'meta-dot' : ''}>${formatDuration(info.duration)}</span>`}
+                      ${info.qualities?.[0] && html`<span class="meta-dot">${info.qualities[0].label}</span>`}
+                      ${info.sourceMode === 'page' && html`<span class="badge">${L.pageSource}</span>`}
+                    </div>
+                  </div>
+                  ${info.hasSubtitles && html`
+                    <label class="pref-check">
+                      <input
+                        type="checkbox"
+                        checked=${downloadSubtitles}
+                        onChange=${e => setDownloadSubtitles(e.target.checked)}
+                      />
+                      <span>${L.subtitles}</span>
+                    </label>
+                  `}
+                </div>
+              `)}
 
           ${downloadTask && html`
             <div class="progress-box">
