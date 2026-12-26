@@ -40,7 +40,9 @@
       copied: '路径已复制',
       remove: '移除记录',
       downloadDone: '下载完成',
+      downloadCancelled: '已取消下载',
       setupDone: '依赖安装完成',
+      setupCancelled: '已取消安装',
       noActiveTab: '当前没有可读取的网页标签页',
       clipboardEmpty: '剪贴板中没有文本链接',
       hasSubtitles: '含字幕',
@@ -84,7 +86,9 @@
       copied: 'Path copied',
       remove: 'Remove',
       downloadDone: 'Download complete',
+      downloadCancelled: 'Download cancelled',
       setupDone: 'Dependencies ready',
+      setupCancelled: 'Installation cancelled',
       noActiveTab: 'No active HTTP(S) tab found',
       clipboardEmpty: 'No URL text found in clipboard',
       hasSubtitles: 'Subtitles',
@@ -194,6 +198,18 @@
     }
   }
 
+  const isCancelledError = err => {
+    const code = String(err?.code || '').toUpperCase();
+    if (
+      code === 'PLUGIN_EXECUTION_CANCELLED' ||
+      code === 'CANCELLED' ||
+      code === 'TASK_CANCELLED'
+    ) {
+      return true;
+    }
+    return /plugin execution cancelled/i.test(err?.message || String(err || ''));
+  };
+
   function App() {
     const [locale, setLocale] = useState(ctx.locale || 'zh-CN');
     const isZh = String(locale).toLowerCase().startsWith('zh');
@@ -289,6 +305,10 @@
         void window.mearl.invoke('host.toast', { message: L.setupDone, type: 'success' });
       } catch (err) {
         if (signal?.aborted || !mountedRef.current) return;
+        if (isCancelledError(err)) {
+          void window.mearl.invoke('host.toast', { message: L.setupCancelled, type: 'info' });
+          return;
+        }
         setError(err?.message || String(err));
       } finally {
         if (mountedRef.current) {
@@ -327,6 +347,10 @@
         void window.mearl.invoke('host.toast', { message: L.downloadDone, type: 'success' });
       } catch (err) {
         if (signal?.aborted || !mountedRef.current) return;
+        if (isCancelledError(err)) {
+          void window.mearl.invoke('host.toast', { message: L.downloadCancelled, type: 'info' });
+          return;
+        }
         setError(err?.message || String(err));
       } finally {
         if (mountedRef.current) setDownloadTask(null);
