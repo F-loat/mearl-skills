@@ -2,6 +2,11 @@
 
 [简体中文](./README.md) | English
 
+[![CI](https://github.com/F-loat/mearl-skills/actions/workflows/ci.yml/badge.svg)](https://github.com/F-loat/mearl-skills/actions/workflows/ci.yml)
+[![WorkBuddy SkillHub](https://img.shields.io/badge/WorkBuddy-Install%20Skills-2563eb)](https://skillhub.cn/skills?keyword=mearl&sortBy=stars)
+[![ClawHub](https://img.shields.io/badge/ClawHub-Install%20Skills-2563eb)](https://clawhub.ai/u/f-loat)
+[![MIT License](https://img.shields.io/github/license/F-loat/mearl-skills?color=64748b)](./LICENSE)
+
 A collection of community Skills and Toolbox plugins for [Mearl](https://github.com/mearlhq/mearl).
 
 ## Skills
@@ -12,7 +17,15 @@ A collection of community Skills and Toolbox plugins for [Mearl](https://github.
 
 ## Installation
 
-Install from **Mearl Toolbox → Install tools → Community**, or run:
+- **Mearl Toolbox**: Open **Mearl Toolbox → Install tools → Community** for one-click installation.
+- **WorkBuddy (SkillHub)**: Search `mearl` on [SkillHub](https://skillhub.cn/skills?keyword=mearl&sortBy=stars).
+- **ClawHub**: Install from [ClawHub](https://clawhub.ai/u/f-loat) (slug format: `mearl-<Skill ID>`), for example:
+
+```bash
+npx clawhub install mearl-video-downloader
+```
+
+- **CLI**: Install directly from GitHub via `@mearl/setup`:
 
 ```bash
 npx @mearl/setup plugin install F-loat/mearl-skills --skill video-downloader

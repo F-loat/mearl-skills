@@ -30,6 +30,8 @@ Re-run `npx @mearl/setup plugin "$PWD/skills/<skill>"` when adding a new Skill, 
 | `skills/<skill>/SKILL.md` | Skill frontmatter, install metadata, and agent usage instructions |
 | `skills/<skill>/scripts/` | Node plugin entry (`main.mjs`) and supporting runtime modules |
 | `skills/<skill>/assets/toolbox/` | Sandboxed toolbox UI (`index.html`, `app.js`, `style.css`) |
+| `scripts/` | Repository release and publishing scripts (`publish-skillhub.mjs`, `publish-clawhub.mjs`) |
+| `.github/workflows/` | CI test workflow and SkillHub / ClawHub publishing workflows |
 | `test/*.test.mjs` | Unit tests kept outside installable Skill directories |
 | `docs/` | Repository documentation assets and screenshots |
 

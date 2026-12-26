@@ -1,0 +1,81 @@
+name: Publish Skills to ClawHub
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'skills/**'
+      - 'LICENSE'
+  workflow_dispatch:
+    inputs:
+      skill:
+        description: Optional single Skill directory name (leave empty to publish all)
+        type: string
+        required: false
+      owner:
+        description: Optional ClawHub publisher handle override
+        type: string
+        required: false
+      dry_run:
+        description: Run ClawHub preflight only without submitting
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clawhub-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'F-loat/mearl-skills' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Check ClawHub token availability
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          CLAWHUB_TOKEN: ${{ secrets.CLAWHUB_TOKEN }}
+        run: |
+          if [[ "$DRY_RUN" == "true" ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif [[ -n "$CLAWHUB_TOKEN" ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$EVENT_NAME" == "push" ]]; then
+            echo "::notice::CLAWHUB_TOKEN secret is not configured; skipping ClawHub publish."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Set CLAWHUB_TOKEN repository secret before running manual ClawHub publish."
+            exit 1
+          fi
+      - name: Install the pinned ClawHub CLI
+        if: steps.check.outputs.run == 'true'
+        run: npm install --prefix "$RUNNER_TEMP/clawhub-cli" --no-save clawhub@0.28.0
+      - name: Preflight and submit Skills
+        if: steps.check.outputs.run == 'true'
+        env:
+          SKILL_NAME: ${{ inputs.skill }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          CLAWHUB_TOKEN: ${{ secrets.CLAWHUB_TOKEN }}
+          CLAWHUB_OWNER: ${{ inputs.owner || vars.CLAWHUB_OWNER }}
+        run: |
+          args=(scripts/publish-clawhub.mjs --cli "$RUNNER_TEMP/clawhub-cli/node_modules/.bin/clawhub")
+          if [[ -n "$SKILL_NAME" ]]; then
+            args+=(--skill "$SKILL_NAME")
+          fi
+          if [[ "$DRY_RUN" == "true" ]]; then
+            args+=(--dry-run)
+          fi
+          node "${args[@]}"

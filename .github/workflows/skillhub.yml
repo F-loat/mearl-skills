@@ -1,0 +1,82 @@
+name: Publish Skills to SkillHub
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'skills/**'
+      - 'LICENSE'
+  workflow_dispatch:
+    inputs:
+      skill:
+        description: Optional single Skill directory name (leave empty to publish all)
+        type: string
+        required: false
+      dry_run:
+        description: Run SkillHub preflight only without submitting
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: skillhub-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'F-loat/mearl-skills' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Check SkillHub token availability
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          SKILLHUB_TOKEN: ${{ secrets.SKILLHUB_TOKEN }}
+        run: |
+          if [[ "$DRY_RUN" == "true" ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif [[ -n "$SKILLHUB_TOKEN" ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif [[ "$EVENT_NAME" == "push" ]]; then
+            echo "::notice::SKILLHUB_TOKEN secret is not configured; skipping SkillHub publish."
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Set SKILLHUB_TOKEN repository secret before running manual SkillHub publish."
+            exit 1
+          fi
+      - name: Set up the pinned SkillHub CLI
+        if: steps.check.outputs.run == 'true'
+        run: |
+          curl -fsSL --retry 3 --max-time 60 \
+            https://skillhub-1388575217.cos.ap-guangzhou.myqcloud.com/install/skillhub-cli-2026.8.5.tar.gz \
+            -o "$RUNNER_TEMP/skillhub-cli.tar.gz"
+          echo "3bbe2ba15ada2eb7a94a2b760fead83be5f4164ab28a6c8b0944dbc539f7e236  $RUNNER_TEMP/skillhub-cli.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/skillhub-cli.tar.gz" -C "$RUNNER_TEMP" \
+            cli/skills_store_cli.py cli/skills_upgrade.py cli/version.json cli/metadata.json
+      - name: Preflight and submit Skills
+        if: steps.check.outputs.run == 'true'
+        env:
+          SKILL_NAME: ${{ inputs.skill }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          SKILLHUB_TOKEN: ${{ secrets.SKILLHUB_TOKEN }}
+        run: |
+          args=(scripts/publish-skillhub.mjs --cli "$RUNNER_TEMP/cli/skills_store_cli.py")
+          if [[ -n "$SKILL_NAME" ]]; then
+            args+=(--skill "$SKILL_NAME")
+          fi
+          if [[ "$DRY_RUN" == "true" ]]; then
+            args+=(--dry-run)
+          fi
+          node "${args[@]}"
