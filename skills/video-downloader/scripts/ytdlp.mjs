@@ -1,9 +1,10 @@
 import { execFile, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, statSync } from 'node:fs';
-import { basename, dirname, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import { buildAugmentedPath, findWorkingExecutable } from './deps.mjs';
-import { appendHistory, normalizeCookieBrowser, readState } from './store.mjs';
+import { appendHistory, normalizeCookieBrowser, pluginDataDir, readState } from './store.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -149,6 +150,115 @@ export function isTwitterUrl(url) {
   }
 }
 
+const TWO_LABEL_PUBLIC_SUFFIXES = new Set([
+  'co.uk',
+  'org.uk',
+  'gov.uk',
+  'ac.uk',
+  'com.cn',
+  'net.cn',
+  'org.cn',
+  'gov.cn',
+  'edu.cn',
+  'com.hk',
+  'com.tw',
+  'com.au',
+  'com.sg',
+  'co.jp',
+  'ne.jp',
+  'or.jp',
+  'co.kr',
+  'com.br',
+]);
+
+export function resolveCookieDomains(url) {
+  let host = '';
+  try {
+    host = new URL(url).hostname.toLowerCase().replace(/^www\./, '');
+  } catch {
+    return [];
+  }
+  if (!host || !host.includes('.')) return [];
+  if (host === 'x.com' || host.endsWith('.x.com') || host === 'twitter.com' || host.endsWith('.twitter.com')) {
+    return ['x.com', 'twitter.com'];
+  }
+  const parts = host.split('.');
+  const lastTwo = parts.slice(-2).join('.');
+  const root =
+    parts.length >= 3 && TWO_LABEL_PUBLIC_SUFFIXES.has(lastTwo)
+      ? parts.slice(-3).join('.')
+      : lastTwo;
+  return [...new Set([host, root])];
+}
+
+export function formatNetscapeCookies(cookies) {
+  const lines = ['# Netscape HTTP Cookie File'];
+  for (const cookie of cookies || []) {
+    if (!cookie || typeof cookie.name !== 'string' || typeof cookie.domain !== 'string') continue;
+    const rawDomain = cookie.domain.trim();
+    if (!rawDomain) continue;
+    const includeSubdomains = rawDomain.startsWith('.') ? 'TRUE' : 'FALSE';
+    const domain = cookie.httpOnly ? `#HttpOnly_${rawDomain}` : rawDomain;
+    const path = typeof cookie.path === 'string' && cookie.path.startsWith('/') ? cookie.path : '/';
+    const secure = cookie.secure ? 'TRUE' : 'FALSE';
+    const expires =
+      typeof cookie.expires === 'number' && Number.isFinite(cookie.expires) && cookie.expires > 0
+        ? Math.floor(cookie.expires)
+        : 0;
+    const name = cookie.name.replace(/[\t\r\n]/g, '');
+    const value = String(cookie.value ?? '').replace(/[\t\r\n]/g, '');
+    if (!name) continue;
+    lines.push([domain, includeSubdomains, path, secure, expires, name, value].join('\t'));
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+function pruneStaleCookieFiles(dir) {
+  const cutoff = Date.now() - 60 * 60 * 1000;
+  try {
+    for (const name of readdirSync(dir)) {
+      if (!name.startsWith('cookies-') || !name.endsWith('.txt')) continue;
+      const file = join(dir, name);
+      try {
+        if (statSync(file).mtimeMs < cutoff) rmSync(file, { force: true });
+      } catch {
+        // Ignore concurrent cleanup.
+      }
+    }
+  } catch {
+    // Ignore missing directory.
+  }
+}
+
+async function withHostCookieFile(readCookies, url, run) {
+  if (typeof readCookies !== 'function') return { used: false, permissionMissing: false };
+  const domains = resolveCookieDomains(url);
+  if (domains.length === 0) return { used: false, permissionMissing: false };
+  let response;
+  try {
+    response = await readCookies(domains);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/PLUGIN_PERMISSION_REQUIRED/i.test(message)) {
+      return { used: false, permissionMissing: true };
+    }
+    return { used: false, permissionMissing: false };
+  }
+  const cookies = Array.isArray(response?.cookies) ? response.cookies : Array.isArray(response) ? response : [];
+  if (cookies.length === 0) return { used: false, permissionMissing: false };
+  const cookieDir = join(pluginDataDir(), 'tmp');
+  mkdirSync(cookieDir, { recursive: true, mode: 0o700 });
+  pruneStaleCookieFiles(cookieDir);
+  const cookieFile = join(cookieDir, `cookies-${process.pid}-${randomUUID()}.txt`);
+  try {
+    writeFileSync(cookieFile, formatNetscapeCookies(cookies), { mode: 0o600, flag: 'wx' });
+    const value = await run(cookieFile);
+    return { used: true, permissionMissing: false, value };
+  } finally {
+    rmSync(cookieFile, { force: true });
+  }
+}
+
 export function resolveCookieBrowser(cookieBrowser) {
   const normalized = normalizeCookieBrowser(cookieBrowser);
   if (normalized === 'none') return { browser: '', allowFallback: false };
@@ -169,7 +279,7 @@ function commonArgs({ browser, ffmpegPath, extraArgs = [] }) {
   return args;
 }
 
-function formatYtdlpError(raw, { hasCookieBrowser = false } = {}) {
+function formatYtdlpError(raw, { hasCookieBrowser = false, permissionMissing = false } = {}) {
   const text = String(raw || '').trim();
   const errorLine =
     text
@@ -178,7 +288,9 @@ function formatYtdlpError(raw, { hasCookieBrowser = false } = {}) {
       .find(line => /ERROR:/i.test(line)) || text.split(/\r?\n/).at(-1) || 'yt-dlp failed';
   const cleaned = errorLine.replace(/^ERROR:\s*/i, '').trim();
   if (!hasCookieBrowser && /(fresh cookies|cookies-from-browser|sign in|login required|http error 412|http error 403|age-restricted|nsfw|rate-limit)/i.test(cleaned)) {
-    return `${cleaned} — 该视频需要登录态，请先在当前浏览器标签页打开该视频页面后重试。`;
+    return permissionMissing
+      ? `${cleaned} — 该视频需要登录态，请点击顶部权限图标授权“读取浏览器完整 Cookie”，或在当前浏览器标签页打开该视频后重试。`
+      : `${cleaned} — 该视频需要登录态，请先在当前浏览器标签页打开该视频页面后重试。`;
   }
   return cleaned;
 }
@@ -202,29 +314,49 @@ export async function inspectVideo(rawUrl, options = {}) {
 
   let stdout;
   let activeBrowser = browser;
-  try {
-    stdout = await runInspect(activeBrowser);
-  } catch (error) {
-    let lastError = error;
-    const stderr = error?.stderr || error?.message || '';
-    if (activeBrowser && allowFallback && isCookieReadError(stderr)) {
-      activeBrowser = '';
-      try {
-        stdout = await runInspect('');
-      } catch (retryError) {
-        lastError = retryError;
+  let permissionMissing = false;
+  let lastError;
+  if (!activeBrowser && options.readCookies) {
+    try {
+      const cookieAttempt = await withHostCookieFile(options.readCookies, url, cookieFile =>
+        runInspect('', ['--cookies', cookieFile]),
+      );
+      permissionMissing = cookieAttempt.permissionMissing;
+      if (cookieAttempt.used) stdout = cookieAttempt.value;
+    } catch (cookieError) {
+      lastError = cookieError;
+    }
+  }
+  if (stdout === undefined) {
+    try {
+      stdout = await runInspect(activeBrowser);
+    } catch (error) {
+      lastError = error;
+      const stderr = error?.stderr || error?.message || '';
+      if (activeBrowser && allowFallback && isCookieReadError(stderr)) {
+        activeBrowser = '';
+        try {
+          stdout = await runInspect('');
+        } catch (retryError) {
+          lastError = retryError;
+        }
+      }
+      if (stdout === undefined && !activeBrowser && isTwitterUrl(url)) {
+        try {
+          stdout = await runInspect('', ['--extractor-args', 'twitter:api=syndication']);
+        } catch (syndicationError) {
+          lastError = syndicationError;
+        }
       }
     }
-    if (stdout === undefined && !activeBrowser && isTwitterUrl(url)) {
-      try {
-        stdout = await runInspect('', ['--extractor-args', 'twitter:api=syndication']);
-      } catch (syndicationError) {
-        lastError = syndicationError;
-      }
-    }
-    if (stdout === undefined) {
-      throw new Error(formatYtdlpError(lastError?.stderr || lastError?.message, { hasCookieBrowser: Boolean(activeBrowser) }));
-    }
+  }
+  if (stdout === undefined) {
+    throw new Error(
+      formatYtdlpError(lastError?.stderr || lastError?.message, {
+        hasCookieBrowser: Boolean(activeBrowser),
+        permissionMissing,
+      }),
+    );
   }
 
   const data = JSON.parse(stdout);
@@ -355,37 +487,61 @@ export async function downloadVideo(input, onProgress, signal) {
   let filePath = '';
   let downloaded = false;
   let activeBrowser = browser;
-  try {
-    ({ filePath } = await runDownload(activeBrowser));
-    downloaded = true;
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    let lastError = error;
-    const stderr = error?.stderr || error?.message || '';
-    if (activeBrowser && allowFallback && isCookieReadError(stderr)) {
-      activeBrowser = '';
-      onProgress?.('Retrying without browser cookies...');
-      try {
-        ({ filePath } = await runDownload(''));
+  let permissionMissing = false;
+  let lastError;
+  if (!activeBrowser && input?.readCookies) {
+    try {
+      const cookieAttempt = await withHostCookieFile(input.readCookies, url, cookieFile =>
+        runDownload('', ['--cookies', cookieFile]),
+      );
+      permissionMissing = cookieAttempt.permissionMissing;
+      if (cookieAttempt.used) {
+        ({ filePath } = cookieAttempt.value);
         downloaded = true;
-      } catch (retryError) {
-        if (signal?.aborted) throw retryError;
-        lastError = retryError;
+      }
+    } catch (cookieError) {
+      if (signal?.aborted) throw cookieError;
+      lastError = cookieError;
+    }
+  }
+  if (!downloaded) {
+    try {
+      ({ filePath } = await runDownload(activeBrowser));
+      downloaded = true;
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      lastError = error;
+      const stderr = error?.stderr || error?.message || '';
+      if (activeBrowser && allowFallback && isCookieReadError(stderr)) {
+        activeBrowser = '';
+        onProgress?.('Retrying without browser cookies...');
+        try {
+          ({ filePath } = await runDownload(''));
+          downloaded = true;
+        } catch (retryError) {
+          if (signal?.aborted) throw retryError;
+          lastError = retryError;
+        }
+      }
+      if (!downloaded && !activeBrowser && isTwitterUrl(url)) {
+        onProgress?.('Retrying via X syndication API...');
+        try {
+          ({ filePath } = await runDownload('', ['--extractor-args', 'twitter:api=syndication']));
+          downloaded = true;
+        } catch (syndicationError) {
+          if (signal?.aborted) throw syndicationError;
+          lastError = syndicationError;
+        }
       }
     }
-    if (!downloaded && !activeBrowser && isTwitterUrl(url)) {
-      onProgress?.('Retrying via X syndication API...');
-      try {
-        ({ filePath } = await runDownload('', ['--extractor-args', 'twitter:api=syndication']));
-        downloaded = true;
-      } catch (syndicationError) {
-        if (signal?.aborted) throw syndicationError;
-        lastError = syndicationError;
-      }
-    }
-    if (!downloaded) {
-      throw new Error(formatYtdlpError(lastError?.stderr || lastError?.message, { hasCookieBrowser: Boolean(activeBrowser) }));
-    }
+  }
+  if (!downloaded) {
+    throw new Error(
+      formatYtdlpError(lastError?.stderr || lastError?.message, {
+        hasCookieBrowser: Boolean(activeBrowser),
+        permissionMissing,
+      }),
+    );
   }
 
   let sizeBytes;

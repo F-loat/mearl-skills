@@ -18,6 +18,7 @@ export const toolbox = {
       description: 'Download videos and audio from Bilibili, Douyin, Instagram, YouTube and more via yt-dlp',
     },
   },
+  permissions: ['cookies.read'],
   page: {
     type: 'sandbox',
     runtime: 'preact',
@@ -52,12 +53,15 @@ export default function register(app) {
     '一键安装缺失的 yt-dlp 或 ffmpeg（target: all | yt-dlp | ffmpeg）',
   );
 
+  const readBrowserCookies = domains => app.invoke('plugin_read_cookies', { domains });
+
   app.command(
     'info <url>',
     async input => {
       try {
         return await inspectVideo(input.url, {
           cookieBrowser: input.cookieBrowser,
+          readCookies: readBrowserCookies,
         });
       } catch (ytdlpError) {
         if (Number.isInteger(input?.tabId) && input.tabId > 0) {
@@ -104,7 +108,11 @@ export default function register(app) {
         }
       }
       try {
-        return await downloadVideo(input, progress, context?.signal);
+        return await downloadVideo(
+          { ...input, readCookies: readBrowserCookies },
+          progress,
+          context?.signal,
+        );
       } catch (ytdlpError) {
         if (!context?.signal?.aborted && Number.isInteger(input?.tabId) && input.tabId > 0) {
           progress('Extracting active page media stream...');

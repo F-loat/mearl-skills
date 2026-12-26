@@ -7,10 +7,12 @@ import { appendHistory, readState, removeHistory, updateSettings } from '../skil
 import {
   buildFormatArgs,
   detectPlatform,
+  formatNetscapeCookies,
   isCookieReadError,
   isTwitterUrl,
   parseProgressLine,
   resolveCookieBrowser,
+  resolveCookieDomains,
   summarizeQualities,
   validateVideoUrl,
 } from '../skills/video-downloader/scripts/ytdlp.mjs';
@@ -103,9 +105,37 @@ test('resolveCookieBrowser defaults to no cookies and enables fallback for expli
 });
 
 test('isTwitterUrl matches x.com and twitter.com hosts', () => {
-  assert.equal(isTwitterUrl('https://x.com/ClashbyClash/status/2136695158183952602'), true);
+  assert.equal(isTwitterUrl('https://x.com/example/status/1234567890'), true);
   assert.equal(isTwitterUrl('https://mobile.twitter.com/user/status/123'), true);
   assert.equal(isTwitterUrl('https://www.bilibili.com/video/BV1xx411c7mD'), false);
+});
+
+test('resolveCookieDomains and formatNetscapeCookies produce yt-dlp compatible cookie files', () => {
+  assert.deepEqual(resolveCookieDomains('https://x.com/user/status/123'), ['x.com', 'twitter.com']);
+  assert.deepEqual(resolveCookieDomains('https://www.bilibili.com/video/BV1xx'), ['bilibili.com']);
+  assert.deepEqual(resolveCookieDomains('https://v.demo.com.cn/watch/1'), ['v.demo.com.cn', 'demo.com.cn']);
+  const txt = formatNetscapeCookies([
+    {
+      domain: '.bilibili.com',
+      path: '/',
+      secure: true,
+      httpOnly: true,
+      expires: 1800000000,
+      name: 'SESSDATA',
+      value: 'abc123',
+    },
+    {
+      domain: 'x.com',
+      path: '/',
+      secure: true,
+      httpOnly: false,
+      name: 'ct0',
+      value: 'tok',
+    },
+  ]);
+  assert.match(txt, /^# Netscape HTTP Cookie File\n/);
+  assert.match(txt, /#HttpOnly_\.bilibili\.com\tTRUE\t\/\tTRUE\t1800000000\tSESSDATA\tabc123/);
+  assert.match(txt, /\nx\.com\tFALSE\t\/\tTRUE\t0\tct0\ttok\n/);
 });
 
 test('store persists settings and download history in isolated data dir', () => {

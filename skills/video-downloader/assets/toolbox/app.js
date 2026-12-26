@@ -689,7 +689,7 @@
           </section>
         `}
 
-        <section class="card">
+        <section class="section-block">
           <div class="url-bar">
             ${detectedPlatform && html`<span class="platform-chip">${detectedPlatform}</span>`}
             <input
@@ -858,7 +858,7 @@
         </section>
 
         ${history.length > 0 && html`
-          <section class="card">
+          <section class="section-block history-section">
             <div class="section-header">
               <span>${L.historyTitle}</span>
               <span>${history.length}</span>

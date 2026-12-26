@@ -48,80 +48,10 @@ export function validatePublicMediaUrl(raw) {
 
 /**
  * Extensible site adapter registry.
- * Add a new entry here to support custom media URL matching, stream pairing, or metadata extraction.
+ * Platforms supported natively by yt-dlp use yt-dlp with authorized browser cookies;
+ * add an entry here only for sites that require custom page-level stream matching.
  */
 export const PAGE_MEDIA_ADAPTERS = [
-  {
-    id: 'douyin',
-    match: host => /(^|\.)douyin\.com$|(^|\.)iesdouyin\.com$/i.test(host),
-    platform: '抖音',
-    mediaUrlRe: /(douyinvod\.com|zjcdn\.com|bytecdn|aweme\/v1\/play|\/media-(video|audio)-)/i,
-    classifyStream(url) {
-      if (/\/media-audio-/i.test(url)) return 'audio';
-      if (/\/media-video-/i.test(url)) return 'video';
-      if (/mime_type=video/i.test(url) || /\/video\//i.test(url)) return 'combined';
-      return 'combined';
-    },
-    pairKey(url) {
-      const match = url.match(/\/([^/]+)\/media-(?:video|audio)-/i);
-      return match ? match[1] : null;
-    },
-    normalizeMediaUrl: url => url,
-  },
-  {
-    id: 'xiaohongshu',
-    match: host => /(^|\.)xiaohongshu\.com$|(^|\.)xhslink\.com$/i.test(host),
-    platform: '小红书',
-    mediaUrlRe: /(xhscdn\.com.*(\.mp4|video|stream)|sns-video)/i,
-    classifyStream: () => 'combined',
-    pairKey: () => null,
-    normalizeMediaUrl: url => url,
-  },
-  {
-    id: 'instagram',
-    match: host => /(^|\.)instagram\.com$/i.test(host),
-    platform: 'Instagram',
-    mediaUrlRe: /(cdninstagram\.com|fbcdn\.net).*(\.mp4|mime_type=video|efg=)/i,
-    classifyStream(url) {
-      if (/audio/i.test(url)) return 'audio';
-      if (/video/i.test(url)) return 'video';
-      return 'combined';
-    },
-    pairKey: () => null,
-    normalizeMediaUrl(url) {
-      try {
-        const parsed = new URL(url);
-        parsed.searchParams.delete('bytestart');
-        parsed.searchParams.delete('byteend');
-        return parsed.href;
-      } catch {
-        return url;
-      }
-    },
-  },
-  {
-    id: 'x',
-    match: host => /(^|\.)x\.com$|(^|\.)twitter\.com$/i.test(host),
-    platform: 'X',
-    mediaUrlRe: /video\.twimg\.com\/.*(\.m3u8|\.mp4)/i,
-    classifyStream: url => (/\.m3u8(\?|$)/i.test(url) ? 'hls' : 'combined'),
-    pairKey: () => null,
-    normalizeMediaUrl: url => url,
-  },
-  {
-    id: 'bilibili',
-    match: host => /(^|\.)bilibili\.com$|(^|\.)b23\.tv$/i.test(host),
-    platform: 'Bilibili',
-    mediaUrlRe: /(bilivideo\.com|bilivideo\.cn|akamaized\.net).*\.m4s/i,
-    classifyStream(url) {
-      // Bilibili DASH audio streams usually have 302xx codec IDs in filename.
-      if (/-1-302\d{2}\.m4s/i.test(url)) return 'audio';
-      if (/\.m4s/i.test(url)) return 'video';
-      return 'combined';
-    },
-    pairKey: () => 'bilibili-active',
-    normalizeMediaUrl: url => url,
-  },
   {
     id: 'generic',
     match: () => true,
@@ -168,10 +98,7 @@ const PAGE_PROBE_EXPRESSION = `(() => {
     .map(e => ({ name: e.name, type: e.initiatorType || '', startTime: e.startTime || 0 }))
     .slice(-150);
   const ogTitle = document.querySelector('meta[property="og:title"]')?.getAttribute('content') || '';
-  const author =
-    document.querySelector('[data-e2e="feed-video-nickname"]')?.textContent?.trim() ||
-    document.querySelector('meta[name="author"]')?.getAttribute('content') ||
-    '';
+  const author = document.querySelector('meta[name="author"]')?.getAttribute('content') || '';
   return {
     pageUrl: location.href,
     title: ogTitle || document.title || '',

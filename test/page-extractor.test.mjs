@@ -14,34 +14,8 @@ test('validatePublicMediaUrl blocks non-http, CRLF, and local/private hosts', ()
   assert.throws(() => validatePublicMediaUrl('https://cdn.example.com/a.mp4\r\nX-Injected: 1'));
 });
 
-test('selectPageAdapter resolves dedicated and generic adapters by hostname', () => {
-  assert.equal(selectPageAdapter('https://www.douyin.com/jingxuan?modal_id=123').id, 'douyin');
-  assert.equal(selectPageAdapter('https://www.xiaohongshu.com/explore/abc').id, 'xiaohongshu');
-  assert.equal(selectPageAdapter('https://www.instagram.com/reel/abc/').id, 'instagram');
-  assert.equal(selectPageAdapter('https://x.com/user/status/123').id, 'x');
+test('selectPageAdapter resolves the generic fallback adapter', () => {
   assert.equal(selectPageAdapter('https://example.org/watch/1').id, 'generic');
-});
-
-test('selectMediaFromProbe pairs Douyin DASH video and audio streams by shared prefix', () => {
-  const media = selectMediaFromProbe(
-    {
-      pageUrl: 'https://www.douyin.com/jingxuan?modal_id=7716504616226361081',
-      videos: [{ src: 'blob:https://www.douyin.com/abc', sources: [] }],
-      resources: [
-        {
-          name: 'https://v11-weba.douyinvod.com/hash1/video/tos/cn/osFPNi/media-audio-und-mp4a/?mime_type=video_mp4',
-        },
-        {
-          name: 'https://v11-weba.douyinvod.com/hash2/video/tos/cn/osFPNi/media-video-hvc1/?mime_type=video_mp4',
-        },
-      ],
-    },
-    'https://www.douyin.com/jingxuan?modal_id=7716504616226361081',
-  );
-  assert.equal(media.adapterId, 'douyin');
-  assert.equal(media.streamType, 'dash');
-  assert.match(media.videoUrl, /media-video-hvc1/);
-  assert.match(media.audioUrl, /media-audio-und-mp4a/);
 });
 
 test('selectMediaFromProbe prefers direct HTTP(S) DOM video sources for generic HTML5 pages', () => {
@@ -53,23 +27,21 @@ test('selectMediaFromProbe prefers direct HTTP(S) DOM video sources for generic 
     },
     'https://example.org/demo',
   );
+  assert.equal(media.adapterId, 'generic');
   assert.equal(media.streamType, 'single');
   assert.equal(media.videoUrl, 'https://cdn.example.org/clip.mp4');
 });
 
-test('selectMediaFromProbe strips byte-range query parameters for Instagram streams', () => {
+test('selectMediaFromProbe detects HLS manifests from page resources', () => {
   const media = selectMediaFromProbe(
     {
-      pageUrl: 'https://www.instagram.com/reel/abc/',
-      videos: [{ src: 'blob:https://www.instagram.com/1', sources: [] }],
-      resources: [
-        {
-          name: 'https://scontent.cdninstagram.com/v/t50/clip.mp4?bytestart=0&byteend=65535&efg=abc',
-        },
-      ],
+      pageUrl: 'https://example.org/live',
+      videos: [{ src: 'blob:https://example.org/1', sources: [] }],
+      resources: [{ name: 'https://cdn.example.org/stream/index.m3u8?token=abc' }],
     },
-    'https://www.instagram.com/reel/abc/',
+    'https://example.org/live',
   );
-  assert.equal(media.adapterId, 'instagram');
-  assert.equal(media.videoUrl, 'https://scontent.cdninstagram.com/v/t50/clip.mp4?efg=abc');
+  assert.equal(media.adapterId, 'generic');
+  assert.equal(media.streamType, 'hls');
+  assert.equal(media.videoUrl, 'https://cdn.example.org/stream/index.m3u8?token=abc');
 });
