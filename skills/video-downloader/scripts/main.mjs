@@ -90,6 +90,7 @@ export default function register(app) {
               url: input.url,
               title: input.title,
               platform: input.platform,
+              duration: input.duration,
               qualities: input.qualities,
               pageMedia: input.pageMedia,
             },

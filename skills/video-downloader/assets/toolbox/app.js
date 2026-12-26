@@ -510,6 +510,7 @@
             itemIndex: Number.isInteger(chosenItem?.index) ? chosenItem.index : undefined,
             title: chosenItem?.title || activeInfo?.title,
             platform: activeInfo?.platform,
+            duration: chosenItem?.duration ?? activeInfo?.duration,
             qualities: chosenItem?.qualities?.length ? chosenItem.qualities : activeInfo?.qualities,
             pageMedia: chosenItem?.pageMedia || activeInfo?.pageMedia,
             quality: selectedQuality,
