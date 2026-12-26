@@ -191,8 +191,6 @@
         return html`<svg ...${common}><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg>`;
       case 'loader':
         return html`<svg ...${common}><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>`;
-      case 'alert':
-        return html`<svg ...${common}><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>`;
       default:
         return null;
     }
@@ -208,6 +206,12 @@
       return true;
     }
     return /plugin execution cancelled/i.test(err?.message || String(err || ''));
+  };
+
+  const notifyError = err => {
+    const message = err?.message || String(err || '');
+    if (!message) return;
+    void window.mearl.invoke('host.toast', { message, type: 'error' });
   };
 
   function App() {
@@ -230,7 +234,6 @@
     const [history, setHistory] = useState([]);
 
     const [downloadTask, setDownloadTask] = useState(null);
-    const [error, setError] = useState('');
 
     const mountedRef = useRef(true);
     const unmountAbortRef = useRef(null);
@@ -257,7 +260,7 @@
         const status = await window.mearl.invoke('status', {});
         if (mountedRef.current) setDeps(status);
       } catch (err) {
-        if (mountedRef.current) setError(err?.message || String(err));
+        if (mountedRef.current) notifyError(err);
       } finally {
         if (mountedRef.current) setCheckingDeps(false);
       }
@@ -309,7 +312,7 @@
           void window.mearl.invoke('host.toast', { message: L.setupCancelled, type: 'info' });
           return;
         }
-        setError(err?.message || String(err));
+        notifyError(err);
       } finally {
         if (mountedRef.current) {
           setSetupTask(null);
@@ -351,7 +354,7 @@
           void window.mearl.invoke('host.toast', { message: L.downloadCancelled, type: 'info' });
           return;
         }
-        setError(err?.message || String(err));
+        notifyError(err);
       } finally {
         if (mountedRef.current) setDownloadTask(null);
       }
@@ -391,7 +394,6 @@
     }, []);
 
     const fillCurrentTab = async () => {
-      setError('');
       try {
         const tab = await window.mearl.invoke('host.tab.active', {});
         if (!tab?.url) {
@@ -401,12 +403,11 @@
         setUrl(tab.url);
         setInfo(null);
       } catch (err) {
-        setError(err?.message || String(err));
+        notifyError(err);
       }
     };
 
     const pasteClipboard = async () => {
-      setError('');
       try {
         const clip = await window.mearl.invoke('host.clipboard.read', {});
         const text = clip?.type === 'text' ? String(clip.data || '').trim() : '';
@@ -417,13 +418,12 @@
         setUrl(text);
         setInfo(null);
       } catch (err) {
-        setError(err?.message || String(err));
+        notifyError(err);
       }
     };
 
     const runSetup = async target => {
       if (setupTask) return;
-      setError('');
       try {
         const started = await window.mearl.invoke('host.task.start', {
           command: 'setup',
@@ -432,7 +432,7 @@
         });
         await attachSetupTask(started.taskId, target, null);
       } catch (err) {
-        if (mountedRef.current) setError(err?.message || String(err));
+        if (mountedRef.current) notifyError(err);
       }
     };
 
@@ -452,7 +452,7 @@
         const res = await window.mearl.invoke('settings-save', patch);
         if (mountedRef.current && res?.settings) setSettings(res.settings);
       } catch (err) {
-        if (mountedRef.current) setError(err?.message || String(err));
+        if (mountedRef.current) notifyError(err);
       }
     };
 
@@ -461,7 +461,7 @@
         const dir = await window.mearl.invoke('host.directory.select', {});
         if (dir) await saveSettings({ outputDir: dir });
       } catch (err) {
-        setError(err?.message || String(err));
+        notifyError(err);
       }
     };
 
@@ -479,7 +479,6 @@
       const targetUrl = url.trim();
       if (!targetUrl || inspecting) return;
       const seq = ++inspectSeqRef.current;
-      setError('');
       setInspecting(true);
       try {
         const tabId = await resolveMatchingTabId(targetUrl);
@@ -494,7 +493,7 @@
       } catch (err) {
         if (mountedRef.current && inspectSeqRef.current === seq) {
           setInfo(null);
-          setError(err?.message || String(err));
+          notifyError(err);
         }
       } finally {
         if (mountedRef.current && inspectSeqRef.current === seq) setInspecting(false);
@@ -504,7 +503,6 @@
     const handleDownload = async () => {
       const targetUrl = url.trim();
       if (!targetUrl || downloadTask) return;
-      setError('');
       const selectedQuality = mode === 'audio' ? 'audio' : videoQuality;
       const activeInfo =
         info && (info.url === targetUrl || info.pageMedia?.pageUrl === targetUrl) ? info : null;
@@ -527,7 +525,7 @@
         });
         await attachDownloadTask(started.taskId, null);
       } catch (err) {
-        if (mountedRef.current) setError(err?.message || String(err));
+        if (mountedRef.current) notifyError(err);
       }
     };
 
@@ -535,7 +533,7 @@
       try {
         await window.mearl.invoke('reveal', { filePath });
       } catch (err) {
-        setError(err?.message || String(err));
+        notifyError(err);
       }
     };
 
@@ -544,7 +542,7 @@
         await window.mearl.invoke('host.clipboard.writeText', { text: filePath });
         void window.mearl.invoke('host.toast', { message: L.copied, type: 'success' });
       } catch (err) {
-        setError(err?.message || String(err));
+        notifyError(err);
       }
     };
 
@@ -570,7 +568,7 @@
         await window.mearl.invoke('host.clipboard.writeText', { text: cmd });
         void window.mearl.invoke('host.toast', { message: L.cmdCopied, type: 'info' });
       } catch (err) {
-        setError(err?.message || String(err));
+        notifyError(err);
       }
     };
 
@@ -741,7 +739,6 @@
                 onClick=${() => {
                   setUrl('');
                   setInfo(null);
-                  setError('');
                 }}
               >
                 <${Icon} name="x" className="icon-sm" />
@@ -870,13 +867,6 @@
                   style=${downloadTask.percent !== null ? { width: `${downloadTask.percent}%` } : undefined}
                 />
               </div>
-            </div>
-          `}
-
-          ${error && html`
-            <div role="alert" class="error-box">
-              <${Icon} name="alert" className="icon-sm" />
-              <span>${error}</span>
             </div>
           `}
         </section>

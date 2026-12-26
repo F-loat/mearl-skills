@@ -515,23 +515,6 @@ select:focus-visible {
   100% { transform: translateX(320%); }
 }
 
-/* Error Alert */
-.error-box {
-  display: flex;
-  align-items: flex-start;
-  gap: 7px;
-  max-height: 110px;
-  overflow-y: auto;
-  padding: 8px 10px;
-  border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--border));
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--danger) 7%, var(--surface));
-  color: var(--danger);
-  font-size: 11px;
-  line-height: 1.45;
-  word-break: break-word;
-}
-
 /* History Section */
 .section-header {
   display: flex;
